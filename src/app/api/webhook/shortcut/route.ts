@@ -69,26 +69,48 @@ interface ResolvedAccountSpec {
   institution: string;
   accountName: string;
   accountType: AccountType;
+  currency: "BRL" | "USD";
   suggestedCategory?: string;
 }
 
-function resolveAccountSpec(data: {
-  cardName?: string;
-  institution?: string;
-  accountName?: string;
-  accountType?: AccountType;
-  category?: string;
-}): ResolvedAccountSpec {
+function detectCurrencyFromRawAmount(rawAmount: unknown): "BRL" | "USD" | null {
+  if (typeof rawAmount !== "string") {
+    return null;
+  }
+  const upper = rawAmount.toUpperCase();
+  if (upper.includes("R$")) return "BRL";
+  if (upper.includes("US$") || upper.includes("$") || upper.includes("USD")) {
+    return "USD";
+  }
+  return null;
+}
+
+function resolveAccountSpec(
+  data: {
+    cardName?: string;
+    institution?: string;
+    accountName?: string;
+    accountType?: AccountType;
+    category?: string;
+  },
+  detectedCurrency: "BRL" | "USD" | null,
+): ResolvedAccountSpec {
   const hint = `${data.cardName ?? ""} ${data.institution ?? ""} ${data.accountName ?? ""}`
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase();
 
-  if (hint.includes("flash")) {
+  if (
+    hint.includes("flash") ||
+    hint.includes("benefits") ||
+    hint.includes("meal") ||
+    hint.includes("voucher")
+  ) {
     return {
       institution: "Flash",
       accountName: data.accountName || "Cartão Flash (VA)",
       accountType: data.accountType ?? AccountType.CHECKING,
+      currency: "BRL",
       suggestedCategory: data.category ?? "Alimentação",
     };
   }
@@ -98,6 +120,40 @@ function resolveAccountSpec(data: {
       institution: "Caixa",
       accountName: data.accountName || "Cartão Caixa (Adicional)",
       accountType: data.accountType ?? AccountType.CREDIT_CARD,
+      currency: "BRL",
+      suggestedCategory: data.category,
+    };
+  }
+
+  if (hint.includes("nomad")) {
+    const currency = detectedCurrency ?? "USD";
+    return {
+      institution: "Nomad",
+      accountName: data.accountName || `Cartão Nomad (${currency})`,
+      accountType: data.accountType ?? AccountType.CHECKING,
+      currency,
+      suggestedCategory: data.category,
+    };
+  }
+
+  if (hint.includes("revolut")) {
+    const currency = detectedCurrency ?? "BRL";
+    return {
+      institution: "Revolut",
+      accountName: data.accountName || `Cartão Revolut (${currency})`,
+      accountType: data.accountType ?? AccountType.CHECKING,
+      currency,
+      suggestedCategory: data.category,
+    };
+  }
+
+  if (hint.includes("global") || (hint.includes("inter") && detectedCurrency === "USD")) {
+    const currency = detectedCurrency ?? "USD";
+    return {
+      institution: "Inter Global",
+      accountName: data.accountName || `Cartão Inter Global (${currency})`,
+      accountType: data.accountType ?? AccountType.CHECKING,
+      currency,
       suggestedCategory: data.category,
     };
   }
@@ -116,6 +172,7 @@ function resolveAccountSpec(data: {
     institution,
     accountName,
     accountType,
+    currency: detectedCurrency ?? "BRL",
     suggestedCategory: data.category,
   };
 }
@@ -155,7 +212,14 @@ export async function POST(request: Request) {
   try {
     const payload = parsed.data;
     const txDate = payload.date ? new Date(payload.date) : new Date();
-    const spec = resolveAccountSpec(payload);
+    const rawAmountField =
+      typeof body === "object" && body !== null && "amount" in body
+        ? (body as { amount?: unknown }).amount
+        : undefined;
+    const spec = resolveAccountSpec(
+      payload,
+      detectCurrencyFromRawAmount(rawAmountField),
+    );
 
     let account = await prisma.account.findFirst({
       where: {
@@ -177,7 +241,7 @@ export async function POST(request: Request) {
           institution: spec.institution,
           type: spec.accountType,
           balance: "0.00",
-          currency: "BRL",
+          currency: spec.currency,
           lastSyncAt: new Date(),
         },
       });
