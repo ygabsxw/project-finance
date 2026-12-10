@@ -1,0 +1,4 @@
+ALTER TABLE "Account"
+ADD COLUMN "creditLimit" DECIMAL(14,2),
+ADD COLUMN "closingDay" INTEGER,
+ADD COLUMN "dueDay" INTEGER;

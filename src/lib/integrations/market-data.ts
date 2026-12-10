@@ -2,6 +2,7 @@ import { AssetClass } from "@prisma/client";
 import YahooFinance from "yahoo-finance2";
 import { z } from "zod";
 import { toNumber } from "@/lib/engines/classifier";
+import { fetchCoinGeckoUsdPrices } from "@/lib/integrations/crypto";
 import { prisma } from "@/lib/prisma";
 
 const CACHE_TTL_MS = 15 * 60 * 1000;
@@ -22,6 +23,8 @@ const brapiResponseSchema = z.object({
     .array(
       z.object({
         symbol: z.string(),
+        shortName: z.string().nullable().optional(),
+        longName: z.string().nullable().optional(),
         regularMarketPrice: z.number().positive().nullable().optional(),
       }),
     )
@@ -154,6 +157,162 @@ export async function fetchBrQuote(symbol: string): Promise<number | null> {
  */
 export async function fetchUsQuote(symbol: string): Promise<number | null> {
   return fetchYahooQuote(symbol.trim().toUpperCase());
+}
+
+export interface AssetLookupResult {
+  found: boolean;
+  symbol: string;
+  name?: string;
+  assetClass?: AssetClass;
+  currency?: "BRL" | "USD";
+  currentPrice?: number;
+}
+
+const KNOWN_CRYPTO_NAMES: Record<string, string> = {
+  BTC: "Bitcoin",
+  ETH: "Ethereum",
+  SOL: "Solana",
+  BNB: "BNB",
+  ADA: "Cardano",
+  XRP: "XRP",
+  DOT: "Polkadot",
+  LINK: "Chainlink",
+  POL: "Polygon",
+  AVAX: "Avalanche",
+  DOGE: "Dogecoin",
+  USDT: "Tether USD",
+  USDC: "USD Coin",
+};
+
+function inferBrAssetClass(symbol: string, name: string): AssetClass {
+  const upperName = name.toUpperCase();
+  if (
+    symbol.endsWith("11") &&
+    (upperName.includes("FII") ||
+      upperName.includes("IMOB") ||
+      upperName.includes("FIAGRO") ||
+      upperName.includes("REAL ESTATE"))
+  ) {
+    return AssetClass.FII;
+  }
+  return AssetClass.BR_STOCK;
+}
+
+/**
+ * Looks up live asset metadata (name, assetClass, currency, currentPrice) from
+ * CoinGecko (crypto), Brapi/Yahoo (.SA for B3), or Yahoo Finance (US stocks/ETFs).
+ */
+export async function lookupAssetQuote(
+  rawSymbol: string,
+): Promise<AssetLookupResult> {
+  const symbol = rawSymbol.trim().toUpperCase();
+  if (!symbol) {
+    return { found: false, symbol };
+  }
+
+  if (KNOWN_CRYPTO_NAMES[symbol]) {
+    const prices = await fetchCoinGeckoUsdPrices([symbol]);
+    const usdPrice = prices.get(symbol);
+    if (typeof usdPrice === "number" && usdPrice > 0) {
+      return {
+        found: true,
+        symbol,
+        name: KNOWN_CRYPTO_NAMES[symbol],
+        assetClass: AssetClass.CRYPTO,
+        currency: "USD",
+        currentPrice: usdPrice,
+      };
+    }
+  }
+
+  const looksBrazilian = /\d$/.test(symbol) || symbol.endsWith(".SA");
+  const cleanBr = symbol.replace(/\.SA$/, "");
+
+  if (looksBrazilian) {
+    try {
+      const url = new URL(
+        `https://brapi.dev/api/quote/${encodeURIComponent(cleanBr)}`,
+      );
+      const token = process.env.BRAPI_TOKEN?.trim();
+      if (token) {
+        url.searchParams.set("token", token);
+      }
+      const response = await fetch(url.toString(), {
+        signal: AbortSignal.timeout(8000),
+      });
+      if (response.ok) {
+        const json: unknown = await response.json();
+        const parsed = brapiResponseSchema.safeParse(json);
+        const item = parsed.data?.results?.[0];
+        if (
+          item?.regularMarketPrice &&
+          Number.isFinite(item.regularMarketPrice)
+        ) {
+          const resolvedName =
+            item.longName?.trim() || item.shortName?.trim() || cleanBr;
+          return {
+            found: true,
+            symbol: cleanBr,
+            name: resolvedName,
+            assetClass: inferBrAssetClass(cleanBr, resolvedName),
+            currency: "BRL",
+            currentPrice: item.regularMarketPrice,
+          };
+        }
+      }
+    } catch {
+      // Fall back to Yahoo Finance .SA
+    }
+
+    try {
+      const quote = await yahooFinance.quote(`${cleanBr}.SA`);
+      if (
+        quote &&
+        typeof quote.regularMarketPrice === "number" &&
+        quote.regularMarketPrice > 0
+      ) {
+        const resolvedName =
+          quote.longName?.trim() || quote.shortName?.trim() || cleanBr;
+        return {
+          found: true,
+          symbol: cleanBr,
+          name: resolvedName,
+          assetClass: inferBrAssetClass(cleanBr, resolvedName),
+          currency: "BRL",
+          currentPrice: quote.regularMarketPrice,
+        };
+      }
+    } catch {
+      // Not found on B3
+    }
+  }
+
+  try {
+    const quote = await yahooFinance.quote(symbol);
+    if (
+      quote &&
+      typeof quote.regularMarketPrice === "number" &&
+      quote.regularMarketPrice > 0
+    ) {
+      const resolvedName =
+        quote.longName?.trim() || quote.shortName?.trim() || symbol;
+      const isBrl = quote.currency?.toUpperCase() === "BRL";
+      return {
+        found: true,
+        symbol,
+        name: resolvedName,
+        assetClass: isBrl
+          ? inferBrAssetClass(symbol, resolvedName)
+          : AssetClass.US_STOCK,
+        currency: isBrl ? "BRL" : "USD",
+        currentPrice: quote.regularMarketPrice,
+      };
+    }
+  } catch {
+    // Not found
+  }
+
+  return { found: false, symbol };
 }
 
 export interface MarketRefreshSummary {

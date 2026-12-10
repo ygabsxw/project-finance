@@ -5,7 +5,10 @@ import { usePathname, useRouter } from "next/navigation";
 import { useState, useTransition, type ReactNode } from "react";
 import {
   ArrowLeftRight,
+  ArrowUpDown,
+  CreditCard,
   LayoutDashboard,
+  LineChart,
   LogOut,
   Menu,
   PieChart,
@@ -28,8 +31,11 @@ interface DashboardShellProps {
 
 const NAV_ITEMS = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
+  { href: "/fluxo", label: "Fluxo de Caixa", icon: ArrowUpDown },
+  { href: "/gastos", label: "Gastos & Cartões", icon: CreditCard },
   { href: "/transacoes", label: "Transações", icon: ArrowLeftRight },
   { href: "/investimentos", label: "Investimentos", icon: PieChart },
+  { href: "/analise-cripto", label: "Análise Cripto", icon: LineChart },
   { href: "/regras", label: "Regras & Orçamentos", icon: SlidersHorizontal },
 ] as const;
 

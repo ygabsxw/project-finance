@@ -43,6 +43,9 @@ model Account {
   institution  String
   type         AccountType
   balance      Decimal       @db.Decimal(14, 2)
+  creditLimit  Decimal?      @db.Decimal(14, 2)
+  closingDay   Int?
+  dueDay       Int?
   currency     String        @default("BRL")
   lastSyncAt   DateTime?
   transactions Transaction[]

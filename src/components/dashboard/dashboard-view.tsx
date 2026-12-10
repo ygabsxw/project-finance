@@ -353,95 +353,107 @@ export function DashboardView({
 
       {/* KPI Cards */}
       <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardDescription>Patrimônio Total Consolidado</CardDescription>
-            <TrendingUp className="h-4 w-4 text-emerald-600" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">
-              {formatMoney(kpis.totalNetWorthBrl)}
-            </div>
-            <p className="mt-1 text-xs text-muted-foreground">
-              Contas correntes + carteira de investimentos
-            </p>
-          </CardContent>
-        </Card>
+        <Link href="/investimentos" className="block group">
+          <Card className="h-full transition-all group-hover:border-primary/60 group-hover:shadow-sm">
+            <CardHeader className="flex flex-row items-center justify-between pb-2">
+              <CardDescription>Patrimônio Total Consolidado</CardDescription>
+              <TrendingUp className="h-4 w-4 text-emerald-600" />
+            </CardHeader>
+            <CardContent>
+              <div className="text-2xl font-bold">
+                {formatMoney(kpis.totalNetWorthBrl)}
+              </div>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Contas correntes + investimentos • Ver carteira →
+              </p>
+            </CardContent>
+          </Card>
+        </Link>
 
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardDescription>Saldo em Conta Corrente</CardDescription>
-            <Wallet className="h-4 w-4 text-blue-600" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">
-              {formatMoney(kpis.checkingBalanceBrl)}
-            </div>
-            <p className="mt-1 text-xs text-muted-foreground">
-              Disponível imediato em bancos
-            </p>
-          </CardContent>
-        </Card>
+        <Link href="/transacoes" className="block group">
+          <Card className="h-full transition-all group-hover:border-primary/60 group-hover:shadow-sm">
+            <CardHeader className="flex flex-row items-center justify-between pb-2">
+              <CardDescription>Saldo em Conta Corrente</CardDescription>
+              <Wallet className="h-4 w-4 text-blue-600" />
+            </CardHeader>
+            <CardContent>
+              <div className="text-2xl font-bold">
+                {formatMoney(kpis.checkingBalanceBrl)}
+              </div>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Disponível imediato • Ver extrato →
+              </p>
+            </CardContent>
+          </Card>
+        </Link>
 
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardDescription>Total Investido</CardDescription>
-            <Landmark className="h-4 w-4 text-violet-600" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">
-              {formatMoney(kpis.investedTotalBrl)}
-            </div>
-            <p className="mt-1 text-xs text-muted-foreground">
-              Renda Fixa, Ações, FIIs, Exterior e Cripto
-            </p>
-          </CardContent>
-        </Card>
+        <Link href="/investimentos" className="block group">
+          <Card className="h-full transition-all group-hover:border-primary/60 group-hover:shadow-sm">
+            <CardHeader className="flex flex-row items-center justify-between pb-2">
+              <CardDescription>Total Investido</CardDescription>
+              <Landmark className="h-4 w-4 text-violet-600" />
+            </CardHeader>
+            <CardContent>
+              <div className="text-2xl font-bold">
+                {formatMoney(kpis.investedTotalBrl)}
+              </div>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Renda Fixa, Ações, FIIs, Exterior e Cripto →
+              </p>
+            </CardContent>
+          </Card>
+        </Link>
 
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardDescription>Receitas do Mês</CardDescription>
-            <ArrowUpRight className="h-4 w-4 text-emerald-600" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold text-emerald-600">
-              {formatMoney(kpis.monthlyIncomeBrl)}
-            </div>
-            <p className="mt-1 text-xs text-muted-foreground">
-              Excluindo transferências internas
-            </p>
-          </CardContent>
-        </Card>
+        <Link href="/fluxo" className="block group">
+          <Card className="h-full transition-all group-hover:border-primary/60 group-hover:shadow-sm">
+            <CardHeader className="flex flex-row items-center justify-between pb-2">
+              <CardDescription>Receitas do Mês</CardDescription>
+              <ArrowUpRight className="h-4 w-4 text-emerald-600" />
+            </CardHeader>
+            <CardContent>
+              <div className="text-2xl font-bold text-emerald-600">
+                {formatMoney(kpis.monthlyIncomeBrl)}
+              </div>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Ver Fluxo de Caixa completo →
+              </p>
+            </CardContent>
+          </Card>
+        </Link>
 
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardDescription>Despesas do Mês</CardDescription>
-            <ArrowDownRight className="h-4 w-4 text-rose-600" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold text-rose-600">
-              {formatMoney(kpis.monthlyExpenseBrl)}
-            </div>
-            <p className="mt-1 text-xs text-muted-foreground">
-              Excluindo pagamentos de fatura e transferências
-            </p>
-          </CardContent>
-        </Card>
+        <Link href="/gastos" className="block group">
+          <Card className="h-full transition-all group-hover:border-primary/60 group-hover:shadow-sm">
+            <CardHeader className="flex flex-row items-center justify-between pb-2">
+              <CardDescription>Despesas do Mês</CardDescription>
+              <ArrowDownRight className="h-4 w-4 text-rose-600" />
+            </CardHeader>
+            <CardContent>
+              <div className="text-2xl font-bold text-rose-600">
+                {formatMoney(kpis.monthlyExpenseBrl)}
+              </div>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Ver Gastos & Cartões completos →
+              </p>
+            </CardContent>
+          </Card>
+        </Link>
 
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardDescription>Taxa de Poupança</CardDescription>
-            <PiggyBank className="h-4 w-4 text-amber-600" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">
-              {formatPercent(kpis.savingsRatePct)}
-            </div>
-            <p className="mt-1 text-xs text-muted-foreground">
-              Saldo retido sobre a receita do mês
-            </p>
-          </CardContent>
-        </Card>
+        <Link href="/fluxo" className="block group">
+          <Card className="h-full transition-all group-hover:border-primary/60 group-hover:shadow-sm">
+            <CardHeader className="flex flex-row items-center justify-between pb-2">
+              <CardDescription>Taxa de Poupança</CardDescription>
+              <PiggyBank className="h-4 w-4 text-amber-600" />
+            </CardHeader>
+            <CardContent>
+              <div className="text-2xl font-bold">
+                {formatPercent(kpis.savingsRatePct)}
+              </div>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Saldo retido • Ver Fluxo de Caixa →
+              </p>
+            </CardContent>
+          </Card>
+        </Link>
       </section>
 
       {/* Emergency Fund Thermometer */}
@@ -575,11 +587,19 @@ export function DashboardView({
         </Card>
 
         <Card>
-          <CardHeader>
-            <CardTitle className="text-base">Receitas vs. Despesas</CardTitle>
-            <CardDescription>
-              Comparativo mensal real em {currency} (sem transferências internas).
-            </CardDescription>
+          <CardHeader className="flex flex-row items-start justify-between gap-2">
+            <div>
+              <CardTitle className="text-base">Receitas vs. Despesas</CardTitle>
+              <CardDescription>
+                Comparativo mensal real em {currency} (sem transferências internas).
+              </CardDescription>
+            </div>
+            <Button asChild size="sm" variant="ghost">
+              <Link href="/fluxo">
+                Detalhar
+                <ArrowRight className="ml-1 h-3.5 w-3.5" />
+              </Link>
+            </Button>
           </CardHeader>
           <CardContent>
             <div className="h-72 w-full min-w-0">
@@ -625,16 +645,25 @@ export function DashboardView({
             </p>
           </div>
 
-          <Tabs
-            value={expensePeriod}
-            onValueChange={(v) => setExpensePeriod(v as ExpensePeriod)}
-          >
-            <TabsList>
-              <TabsTrigger value="CURRENT_MONTH">Mês atual</TabsTrigger>
-              <TabsTrigger value="LAST_30">30 dias</TabsTrigger>
-              <TabsTrigger value="LAST_90">90 dias</TabsTrigger>
-            </TabsList>
-          </Tabs>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button asChild size="sm" variant="outline">
+              <Link href="/gastos">
+                Ver Gastos & Cartões
+                <ArrowRight className="ml-1.5 h-3.5 w-3.5" />
+              </Link>
+            </Button>
+
+            <Tabs
+              value={expensePeriod}
+              onValueChange={(v) => setExpensePeriod(v as ExpensePeriod)}
+            >
+              <TabsList>
+                <TabsTrigger value="CURRENT_MONTH">Mês atual</TabsTrigger>
+                <TabsTrigger value="LAST_30">30 dias</TabsTrigger>
+                <TabsTrigger value="LAST_90">90 dias</TabsTrigger>
+              </TabsList>
+            </Tabs>
+          </div>
         </div>
 
         <div className="grid gap-6 lg:grid-cols-2">

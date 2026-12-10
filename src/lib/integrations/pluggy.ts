@@ -127,6 +127,18 @@ export async function syncPluggy(): Promise<PluggySyncSummary> {
     const now = new Date();
 
     for (const acc of accountsPage.results) {
+      const creditLimitValue =
+        typeof acc.creditData?.creditLimit === "number" &&
+        Number.isFinite(acc.creditData.creditLimit)
+          ? acc.creditData.creditLimit.toFixed(2)
+          : undefined;
+      const closingDayValue = acc.creditData?.balanceCloseDate
+        ? new Date(acc.creditData.balanceCloseDate).getUTCDate()
+        : undefined;
+      const dueDayValue = acc.creditData?.balanceDueDate
+        ? new Date(acc.creditData.balanceDueDate).getUTCDate()
+        : undefined;
+
       const accountRecord = await prisma.account.upsert({
         where: { externalId: `pluggy-acc-${acc.id}` },
         update: {
@@ -134,6 +146,9 @@ export async function syncPluggy(): Promise<PluggySyncSummary> {
           institution,
           type: mapPluggyAccountType(acc.type),
           balance: Number(acc.balance ?? 0).toFixed(2),
+          ...(creditLimitValue !== undefined ? { creditLimit: creditLimitValue } : {}),
+          ...(closingDayValue !== undefined ? { closingDay: closingDayValue } : {}),
+          ...(dueDayValue !== undefined ? { dueDay: dueDayValue } : {}),
           currency: acc.currencyCode || "BRL",
           lastSyncAt: now,
         },
@@ -143,6 +158,9 @@ export async function syncPluggy(): Promise<PluggySyncSummary> {
           institution,
           type: mapPluggyAccountType(acc.type),
           balance: Number(acc.balance ?? 0).toFixed(2),
+          creditLimit: creditLimitValue ?? null,
+          closingDay: closingDayValue ?? null,
+          dueDay: dueDayValue ?? null,
           currency: acc.currencyCode || "BRL",
           lastSyncAt: now,
         },

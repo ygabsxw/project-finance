@@ -5,6 +5,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { requireAuthorizedUser } from "@/lib/auth-guard";
 import { upsertDailyNetWorthSnapshot } from "@/lib/engines/snapshot";
+import { lookupAssetQuote } from "@/lib/integrations/market-data";
 import { prisma } from "@/lib/prisma";
 
 const upsertAssetSchema = z.object({
@@ -22,6 +23,10 @@ const upsertAssetSchema = z.object({
 
 const deleteAssetSchema = z.object({
   id: z.string().min(1),
+});
+
+const lookupAssetSchema = z.object({
+  symbol: z.string().trim().min(1, "Informe o ticker.").max(20),
 });
 
 const allocationTargetsSchema = z
@@ -113,4 +118,10 @@ export async function updateAllocationTargetsAction(input: unknown) {
 
   revalidateInvestmentRoutes();
   return { ok: true };
+}
+
+export async function lookupAssetAction(input: unknown) {
+  await requireAuthorizedUser();
+  const { symbol } = lookupAssetSchema.parse(input);
+  return lookupAssetQuote(symbol);
 }

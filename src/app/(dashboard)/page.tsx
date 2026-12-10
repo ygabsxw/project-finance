@@ -73,8 +73,14 @@ export default async function DashboardHomePage() {
     { label: string; incomeBrl: number; expenseBrl: number }
   >();
 
+  const INTERNAL_CATEGORIES = new Set([
+    "Transferência Interna",
+    "Pagamento de Fatura",
+    "Same person transfer",
+  ]);
+
   for (const tx of transactions) {
-    if (tx.isInternalTransfer) {
+    if (tx.isInternalTransfer || INTERNAL_CATEGORIES.has(tx.category)) {
       continue;
     }
 
@@ -173,7 +179,10 @@ export default async function DashboardHomePage() {
 
   const expenseTransactions = transactions
     .filter(
-      (tx) => tx.type === TransactionType.EXPENSE && !tx.isInternalTransfer,
+      (tx) =>
+        tx.type === TransactionType.EXPENSE &&
+        !tx.isInternalTransfer &&
+        !INTERNAL_CATEGORIES.has(tx.category),
     )
     .map((tx) => {
       const accCurrency = accountCurrencyById.get(tx.accountId) ?? "BRL";

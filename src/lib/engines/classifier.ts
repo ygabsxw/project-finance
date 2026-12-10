@@ -64,6 +64,11 @@ const OWN_ACCOUNT_TRANSFER_TERMS = [
   "MESMA TITULARIDADE",
   "TRANSFERENCIA ENTRE CONTAS",
   "TRANSF ENTRE CONTAS",
+  "TRANSFERENCIA INTERNA",
+  "SAME PERSON TRANSFER",
+  "SAME PERSON",
+  "INTERNAL TRANSFER",
+  "CREDIT CARD PAYMENT",
 ];
 
 const TRANSFER_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -170,9 +175,14 @@ function detectInternalTransfer(
     return timeDiff <= TRANSFER_WINDOW_MS;
   });
 
-  const hasExplicitOwnTransferTerm = OWN_ACCOUNT_TRANSFER_TERMS.some((term) =>
-    normalizedCombined.includes(normalizeText(term)),
-  );
+  const normalizedCategory = normalizeText(input.suggestedCategory ?? "");
+  const hasExplicitOwnTransferTerm = OWN_ACCOUNT_TRANSFER_TERMS.some((term) => {
+    const normalizedTerm = normalizeText(term);
+    return (
+      normalizedCombined.includes(normalizedTerm) ||
+      normalizedCategory.includes(normalizedTerm)
+    );
+  });
 
   if (hasCounterpart || hasExplicitOwnTransferTerm) {
     return {

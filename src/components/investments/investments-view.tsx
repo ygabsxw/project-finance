@@ -1,11 +1,12 @@
 "use client";
 
 import { AssetClass } from "@prisma/client";
-import { Pencil, Plus, Save, Trash2 } from "lucide-react";
+import { Loader2, Pencil, Plus, Save, Search, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useMemo, useState, useTransition } from "react";
 import {
   deleteAssetAction,
+  lookupAssetAction,
   updateAllocationTargetsAction,
   upsertAssetAction,
 } from "@/actions/investments";
@@ -99,6 +100,8 @@ export function InvestmentsView({
   const [assetCurrency, setAssetCurrency] = useState<"BRL" | "USD">("BRL");
   const [isLiquid, setIsLiquid] = useState(false);
   const [assetError, setAssetError] = useState<string | null>(null);
+  const [lookupMessage, setLookupMessage] = useState<string | null>(null);
+  const [isLookingUp, setIsLookingUp] = useState(false);
 
   // Allocation targets state
   const [targetMap, setTargetMap] = useState<Record<AssetClass, number>>(() => {
@@ -182,6 +185,7 @@ export function InvestmentsView({
     setAssetCurrency("BRL");
     setIsLiquid(false);
     setAssetError(null);
+    setLookupMessage(null);
     setAssetDialogOpen(true);
   }
 
@@ -197,7 +201,41 @@ export function InvestmentsView({
     setAssetCurrency(asset.currency);
     setIsLiquid(asset.isLiquid);
     setAssetError(null);
+    setLookupMessage(null);
     setAssetDialogOpen(true);
+  }
+
+  async function handleLookupAsset() {
+    const clean = symbol.trim();
+    if (!clean) return;
+
+    setIsLookingUp(true);
+    setLookupMessage(null);
+    setAssetError(null);
+
+    try {
+      const result = await lookupAssetAction({ symbol: clean });
+      if (result.found) {
+        setSymbol(result.symbol);
+        if (result.name) setName(result.name);
+        if (result.assetClass) setAssetClass(result.assetClass);
+        if (result.currency) setAssetCurrency(result.currency);
+        if (result.currentPrice !== undefined) {
+          setCurrentPrice(result.currentPrice.toFixed(2));
+        }
+        setLookupMessage(
+          "Cotação e dados preenchidos! Informe sua quantidade e preço médio.",
+        );
+      } else {
+        setLookupMessage(
+          "Ticker não encontrado automaticamente. Preencha os campos manualmente.",
+        );
+      }
+    } catch {
+      setLookupMessage("Não foi possível consultar a cotação agora.");
+    } finally {
+      setIsLookingUp(false);
+    }
   }
 
   function handleSaveAsset(e: React.FormEvent) {
@@ -559,23 +597,55 @@ export function InvestmentsView({
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1">
                 <label className="text-xs font-medium">Código / Ticker</label>
-                <Input
-                  value={symbol}
-                  onChange={(e) => setSymbol(e.target.value)}
-                  placeholder="Ex: ITSA4, VOO, BTC"
-                  required
-                />
+                <div className="flex gap-1.5">
+                  <Input
+                    value={symbol}
+                    onChange={(e) => setSymbol(e.target.value.toUpperCase())}
+                    onBlur={() => {
+                      if (
+                        !editingAssetId &&
+                        symbol.trim().length >= 3 &&
+                        (!name.trim() || !currentPrice.trim())
+                      ) {
+                        void handleLookupAsset();
+                      }
+                    }}
+                    placeholder="Ex: BBDC4, VOO, BTC"
+                    required
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon"
+                    onClick={() => void handleLookupAsset()}
+                    disabled={isLookingUp || !symbol.trim()}
+                    title="Buscar nome e cotação atual"
+                    aria-label="Buscar ticker"
+                  >
+                    {isLookingUp ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Search className="h-4 w-4" />
+                    )}
+                  </Button>
+                </div>
               </div>
               <div className="space-y-1">
                 <label className="text-xs font-medium">Instituição</label>
                 <Input
                   value={institution}
                   onChange={(e) => setInstitution(e.target.value)}
-                  placeholder="Ex: Inter, Itaú, Binance"
+                  placeholder="Ex: XP, Inter, Itaú, Binance"
                   required
                 />
               </div>
             </div>
+
+            {lookupMessage ? (
+              <div className="rounded-md bg-muted px-3 py-1.5 text-xs text-muted-foreground">
+                {lookupMessage}
+              </div>
+            ) : null}
 
             <div className="space-y-1">
               <label className="text-xs font-medium">Nome do Ativo</label>
