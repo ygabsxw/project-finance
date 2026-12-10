@@ -1,0 +1,65 @@
+import { AccountType } from "@prisma/client";
+import { redirect } from "next/navigation";
+import { InvestmentsView } from "@/components/investments/investments-view";
+import { requireAuthorizedUser, UnauthorizedError } from "@/lib/auth-guard";
+import { toNumber } from "@/lib/engines/classifier";
+import { prisma } from "@/lib/prisma";
+
+export const dynamic = "force-dynamic";
+
+export default async function InvestmentsPage() {
+  try {
+    await requireAuthorizedUser();
+  } catch (error) {
+    if (error instanceof UnauthorizedError) {
+      redirect("/login");
+    }
+    throw error;
+  }
+
+  const [assets, checkingAccounts, targets, latestSnapshot] = await Promise.all([
+    prisma.asset.findMany({
+      orderBy: [{ assetClass: "asc" }, { symbol: "asc" }],
+    }),
+    prisma.account.findMany({
+      where: { type: AccountType.CHECKING },
+      select: { balance: true, currency: true },
+    }),
+    prisma.allocationTarget.findMany(),
+    prisma.netWorthSnapshot.findFirst({
+      orderBy: { date: "desc" },
+      select: { usdBrlRate: true },
+    }),
+  ]);
+
+  const usdBrlRate = latestSnapshot
+    ? toNumber(latestSnapshot.usdBrlRate)
+    : 5.7;
+
+  const checkingCashBrl = checkingAccounts.reduce((sum, acc) => {
+    const bal = Math.max(0, toNumber(acc.balance));
+    return sum + (acc.currency.toUpperCase() === "USD" ? bal * usdBrlRate : bal);
+  }, 0);
+
+  return (
+    <InvestmentsView
+      assets={assets.map((asset) => ({
+        id: asset.id,
+        symbol: asset.symbol,
+        name: asset.name,
+        assetClass: asset.assetClass,
+        institution: asset.institution,
+        quantity: toNumber(asset.quantity),
+        averagePrice: toNumber(asset.averagePrice),
+        currentPrice: toNumber(asset.currentPrice),
+        currency: asset.currency.toUpperCase() === "USD" ? "USD" : "BRL",
+        isLiquid: asset.isLiquid,
+      }))}
+      checkingCashBrl={checkingCashBrl}
+      targets={targets.map((t) => ({
+        assetClass: t.assetClass,
+        targetPercentage: toNumber(t.targetPercentage),
+      }))}
+    />
+  );
+}

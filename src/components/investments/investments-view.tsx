@@ -1,0 +1,689 @@
+"use client";
+
+import { AssetClass } from "@prisma/client";
+import { Pencil, Plus, Save, Trash2 } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { useMemo, useState, useTransition } from "react";
+import {
+  deleteAssetAction,
+  updateAllocationTargetsAction,
+  upsertAssetAction,
+} from "@/actions/investments";
+import { useCurrency } from "@/components/providers/currency-provider";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Progress } from "@/components/ui/progress";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Slider } from "@/components/ui/slider";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { ASSET_CLASS_LABELS, formatPercent } from "@/lib/format";
+import { cn } from "@/lib/utils";
+
+export interface AssetRow {
+  id: string;
+  symbol: string;
+  name: string;
+  assetClass: AssetClass;
+  institution: string;
+  quantity: number;
+  averagePrice: number;
+  currentPrice: number;
+  currency: "BRL" | "USD";
+  isLiquid: boolean;
+}
+
+export interface AllocationTargetRow {
+  assetClass: AssetClass;
+  targetPercentage: number;
+}
+
+interface InvestmentsViewProps {
+  assets: AssetRow[];
+  checkingCashBrl: number;
+  targets: AllocationTargetRow[];
+}
+
+const ALL_CLASSES = Object.values(AssetClass);
+
+export function InvestmentsView({
+  assets,
+  checkingCashBrl,
+  targets,
+}: InvestmentsViewProps) {
+  const router = useRouter();
+  const { usdBrlRate, formatMoney } = useCurrency();
+  const [isPending, startTransition] = useTransition();
+
+  // Asset dialog state
+  const [assetDialogOpen, setAssetDialogOpen] = useState(false);
+  const [editingAssetId, setEditingAssetId] = useState<string | undefined>();
+  const [symbol, setSymbol] = useState("");
+  const [name, setName] = useState("");
+  const [assetClass, setAssetClass] = useState<AssetClass>(
+    AssetClass.FIXED_INCOME,
+  );
+  const [institution, setInstitution] = useState("Inter");
+  const [quantity, setQuantity] = useState("1");
+  const [averagePrice, setAveragePrice] = useState("");
+  const [currentPrice, setCurrentPrice] = useState("");
+  const [assetCurrency, setAssetCurrency] = useState<"BRL" | "USD">("BRL");
+  const [isLiquid, setIsLiquid] = useState(false);
+  const [assetError, setAssetError] = useState<string | null>(null);
+
+  // Allocation targets state
+  const [targetMap, setTargetMap] = useState<Record<AssetClass, number>>(() => {
+    const initial = {} as Record<AssetClass, number>;
+    for (const cls of ALL_CLASSES) {
+      const found = targets.find((t) => t.assetClass === cls);
+      initial[cls] = found ? found.targetPercentage : 0;
+    }
+    return initial;
+  });
+  const [targetMessage, setTargetMessage] = useState<string | null>(null);
+
+  const enrichedAssets = useMemo(() => {
+    const withBrl = assets.map((asset) => {
+      const totalNative = asset.quantity * asset.currentPrice;
+      const costNative = asset.quantity * asset.averagePrice;
+      const totalBrl =
+        asset.currency === "USD" ? totalNative * usdBrlRate : totalNative;
+      const costBrl =
+        asset.currency === "USD" ? costNative * usdBrlRate : costNative;
+      const profitBrl = totalBrl - costBrl;
+      const profitPct = costBrl > 0 ? (profitBrl / costBrl) * 100 : 0;
+
+      return {
+        ...asset,
+        totalNative,
+        totalBrl,
+        profitBrl,
+        profitPct,
+      };
+    });
+
+    const totalInvestedBrl = withBrl.reduce((s, a) => s + a.totalBrl, 0);
+    const totalPortfolioBrl = totalInvestedBrl + checkingCashBrl;
+
+    return {
+      items: withBrl.map((item) => ({
+        ...item,
+        weightPct:
+          totalPortfolioBrl > 0 ? (item.totalBrl / totalPortfolioBrl) * 100 : 0,
+      })),
+      totalInvestedBrl,
+      totalPortfolioBrl,
+    };
+  }, [assets, checkingCashBrl, usdBrlRate]);
+
+  const currentPercentageByClass = useMemo(() => {
+    const totals = {} as Record<AssetClass, number>;
+    for (const cls of ALL_CLASSES) {
+      totals[cls] = 0;
+    }
+    totals[AssetClass.CASH] = checkingCashBrl;
+
+    for (const item of enrichedAssets.items) {
+      totals[item.assetClass] += item.totalBrl;
+    }
+
+    const total = enrichedAssets.totalPortfolioBrl;
+    const pcts = {} as Record<AssetClass, number>;
+    for (const cls of ALL_CLASSES) {
+      pcts[cls] = total > 0 ? (totals[cls] / total) * 100 : 0;
+    }
+    return pcts;
+  }, [enrichedAssets, checkingCashBrl]);
+
+  const targetsSum = useMemo(
+    () =>
+      ALL_CLASSES.reduce((sum, cls) => sum + (Number(targetMap[cls]) || 0), 0),
+    [targetMap],
+  );
+
+  function openNewAssetModal() {
+    setEditingAssetId(undefined);
+    setSymbol("");
+    setName("");
+    setAssetClass(AssetClass.FIXED_INCOME);
+    setInstitution("Inter");
+    setQuantity("1");
+    setAveragePrice("");
+    setCurrentPrice("");
+    setAssetCurrency("BRL");
+    setIsLiquid(false);
+    setAssetError(null);
+    setAssetDialogOpen(true);
+  }
+
+  function openEditAssetModal(asset: AssetRow) {
+    setEditingAssetId(asset.id);
+    setSymbol(asset.symbol);
+    setName(asset.name);
+    setAssetClass(asset.assetClass);
+    setInstitution(asset.institution);
+    setQuantity(String(asset.quantity));
+    setAveragePrice(String(asset.averagePrice));
+    setCurrentPrice(String(asset.currentPrice));
+    setAssetCurrency(asset.currency);
+    setIsLiquid(asset.isLiquid);
+    setAssetError(null);
+    setAssetDialogOpen(true);
+  }
+
+  function handleSaveAsset(e: React.FormEvent) {
+    e.preventDefault();
+    setAssetError(null);
+
+    startTransition(async () => {
+      try {
+        await upsertAssetAction({
+          id: editingAssetId,
+          symbol,
+          name,
+          assetClass,
+          institution,
+          quantity: Number(quantity),
+          averagePrice: Number(averagePrice),
+          currentPrice: Number(currentPrice),
+          currency: assetCurrency,
+          isLiquid,
+        });
+        setAssetDialogOpen(false);
+        router.refresh();
+      } catch (err) {
+        setAssetError(
+          err instanceof Error ? err.message : "Erro ao salvar ativo.",
+        );
+      }
+    });
+  }
+
+  function handleDeleteAsset(id: string) {
+    startTransition(async () => {
+      await deleteAssetAction({ id });
+      router.refresh();
+    });
+  }
+
+  function handleSaveTargets() {
+    setTargetMessage(null);
+    startTransition(async () => {
+      try {
+        await updateAllocationTargetsAction(
+          ALL_CLASSES.map((cls) => ({
+            assetClass: cls,
+            targetPercentage: Number(targetMap[cls]) || 0,
+          })),
+        );
+        setTargetMessage("Metas de alocação salvas com sucesso.");
+        router.refresh();
+      } catch (err) {
+        setTargetMessage(
+          err instanceof Error ? err.message : "Erro ao salvar metas.",
+        );
+      }
+    });
+  }
+
+  function renderAssetsTable(filterClasses?: AssetClass[]) {
+    const rows = filterClasses
+      ? enrichedAssets.items.filter((a) => filterClasses.includes(a.assetClass))
+      : enrichedAssets.items;
+
+    return (
+      <Card>
+        <CardContent className="p-0">
+          <div className="overflow-x-auto">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Ativo</TableHead>
+                  <TableHead>Classe</TableHead>
+                  <TableHead>Instituição</TableHead>
+                  <TableHead className="text-right">Qtd.</TableHead>
+                  <TableHead className="text-right">Preço Médio</TableHead>
+                  <TableHead className="text-right">Preço Atual</TableHead>
+                  <TableHead className="text-right">Posição</TableHead>
+                  <TableHead className="text-right">Rentabilidade</TableHead>
+                  <TableHead className="text-right">Peso</TableHead>
+                  <TableHead className="text-right">Ações</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {rows.length > 0 ? (
+                  rows.map((asset) => {
+                    const isPositive = asset.profitBrl >= 0;
+                    return (
+                      <TableRow key={asset.id}>
+                        <TableCell>
+                          <div className="font-medium">{asset.symbol}</div>
+                          <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                            <span>{asset.name}</span>
+                            {asset.isLiquid ? (
+                              <Badge variant="outline" className="text-[10px]">
+                                Liquidez
+                              </Badge>
+                            ) : null}
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant="secondary">
+                            {ASSET_CLASS_LABELS[asset.assetClass]}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="text-sm">
+                          {asset.institution}
+                        </TableCell>
+                        <TableCell className="text-right font-mono text-xs">
+                          {asset.quantity.toLocaleString("pt-BR", {
+                            maximumFractionDigits: 6,
+                          })}
+                        </TableCell>
+                        <TableCell className="text-right text-sm">
+                          {formatMoney(asset.averagePrice, asset.currency)}
+                        </TableCell>
+                        <TableCell className="text-right text-sm">
+                          {formatMoney(asset.currentPrice, asset.currency)}
+                        </TableCell>
+                        <TableCell className="text-right font-semibold">
+                          {formatMoney(asset.totalBrl, "BRL")}
+                        </TableCell>
+                        <TableCell
+                          className={cn(
+                            "text-right text-sm font-medium",
+                            isPositive ? "text-emerald-600" : "text-rose-600",
+                          )}
+                        >
+                          <div>
+                            {isPositive ? "+" : ""}
+                            {formatMoney(asset.profitBrl, "BRL")}
+                          </div>
+                          <div className="text-xs">
+                            {isPositive ? "+" : ""}
+                            {formatPercent(asset.profitPct)}
+                          </div>
+                        </TableCell>
+                        <TableCell className="text-right text-sm">
+                          {formatPercent(asset.weightPct)}
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <div className="flex justify-end gap-1">
+                            <Button
+                              type="button"
+                              size="icon"
+                              variant="ghost"
+                              onClick={() => openEditAssetModal(asset)}
+                              aria-label="Editar ativo"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </Button>
+                            <Button
+                              type="button"
+                              size="icon"
+                              variant="ghost"
+                              disabled={isPending}
+                              onClick={() => handleDeleteAsset(asset.id)}
+                              aria-label="Excluir ativo"
+                            >
+                              <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                            </Button>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })
+                ) : (
+                  <TableRow>
+                    <TableCell
+                      colSpan={10}
+                      className="h-24 text-center text-muted-foreground"
+                    >
+                      Nenhum ativo cadastrado nesta categoria.
+                    </TableCell>
+                  </TableRow>
+                )}
+              </TableBody>
+            </Table>
+          </div>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">
+            Carteira de Investimentos
+          </h1>
+          <p className="text-sm text-muted-foreground">
+            Total investido: {formatMoney(enrichedAssets.totalInvestedBrl)} •
+            Patrimônio com caixa: {formatMoney(enrichedAssets.totalPortfolioBrl)}
+          </p>
+        </div>
+
+        <Button type="button" onClick={openNewAssetModal}>
+          <Plus className="mr-2 h-4 w-4" />
+          Adicionar Ativo
+        </Button>
+      </div>
+
+      {/* Category Tabs */}
+      <Tabs defaultValue="overview" className="space-y-4">
+        <TabsList className="flex h-auto flex-wrap justify-start">
+          <TabsTrigger value="overview">Visão Geral</TabsTrigger>
+          <TabsTrigger value="fixed_income">Renda Fixa</TabsTrigger>
+          <TabsTrigger value="br_equities">Ações & FIIs</TabsTrigger>
+          <TabsTrigger value="us">Exterior</TabsTrigger>
+          <TabsTrigger value="crypto">Cripto</TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="overview">{renderAssetsTable()}</TabsContent>
+        <TabsContent value="fixed_income">
+          {renderAssetsTable([AssetClass.FIXED_INCOME])}
+        </TabsContent>
+        <TabsContent value="br_equities">
+          {renderAssetsTable([AssetClass.BR_STOCK, AssetClass.FII])}
+        </TabsContent>
+        <TabsContent value="us">
+          {renderAssetsTable([AssetClass.US_STOCK])}
+        </TabsContent>
+        <TabsContent value="crypto">
+          {renderAssetsTable([AssetClass.CRYPTO])}
+        </TabsContent>
+      </Tabs>
+
+      {/* Allocation Targets Configurator */}
+      <Card>
+        <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <CardTitle className="text-base">
+              Metas de Alocação por Classe
+            </CardTitle>
+            <CardDescription>
+              Ajuste os percentuais-alvo somando exatamente 100% para orientar
+              os próximos aportes.
+            </CardDescription>
+          </div>
+          <Badge
+            variant={
+              Math.abs(targetsSum - 100) <= 0.01 ? "secondary" : "destructive"
+            }
+          >
+            Soma atual: {targetsSum.toFixed(1)}%
+          </Badge>
+        </CardHeader>
+
+        <CardContent className="space-y-5">
+          {targetMessage ? (
+            <div className="rounded-md border px-3 py-2 text-sm">
+              {targetMessage}
+            </div>
+          ) : null}
+
+          <div className="grid gap-5 md:grid-cols-2">
+            {ALL_CLASSES.map((cls) => {
+              const currentPct = currentPercentageByClass[cls] ?? 0;
+              const targetPct = targetMap[cls] ?? 0;
+              const diff = targetPct - currentPct;
+
+              return (
+                <div key={cls} className="space-y-2 rounded-lg border p-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-medium">
+                      {ASSET_CLASS_LABELS[cls]}
+                    </span>
+                    <div className="flex items-center gap-2 text-xs">
+                      <span className="text-muted-foreground">
+                        Atual: {currentPct.toFixed(1)}%
+                      </span>
+                      <span
+                        className={cn(
+                          "font-medium",
+                          diff > 2
+                            ? "text-amber-600"
+                            : diff < -2
+                              ? "text-blue-600"
+                              : "text-emerald-600",
+                        )}
+                      >
+                        ({diff >= 0 ? "+" : ""}
+                        {diff.toFixed(1)}%)
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-3">
+                    <Slider
+                      value={[targetPct]}
+                      min={0}
+                      max={100}
+                      step={1}
+                      onValueChange={(values) =>
+                        setTargetMap((prev) => ({
+                          ...prev,
+                          [cls]: values[0] ?? 0,
+                        }))
+                      }
+                      className="flex-1"
+                    />
+                    <Input
+                      type="number"
+                      min={0}
+                      max={100}
+                      step="0.5"
+                      value={targetPct}
+                      onChange={(e) =>
+                        setTargetMap((prev) => ({
+                          ...prev,
+                          [cls]: Number(e.target.value),
+                        }))
+                      }
+                      className="h-8 w-20 text-right text-xs"
+                    />
+                  </div>
+
+                  <Progress
+                    value={Math.min(100, currentPct)}
+                    className="h-1.5"
+                  />
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="flex justify-end">
+            <Button
+              type="button"
+              onClick={handleSaveTargets}
+              disabled={isPending || Math.abs(targetsSum - 100) > 0.01}
+            >
+              <Save className="mr-2 h-4 w-4" />
+              {isPending ? "Salvando..." : "Salvar Metas"}
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Asset Modal */}
+      <Dialog open={assetDialogOpen} onOpenChange={setAssetDialogOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
+              {editingAssetId ? "Editar Ativo" : "Adicionar Novo Ativo"}
+            </DialogTitle>
+            <DialogDescription>
+              Cadastre ou atualize posições manuais de Renda Fixa, Ações, FIIs,
+              Exterior ou Cripto.
+            </DialogDescription>
+          </DialogHeader>
+
+          <form onSubmit={handleSaveAsset} className="space-y-3">
+            {assetError ? (
+              <div className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                {assetError}
+              </div>
+            ) : null}
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <label className="text-xs font-medium">Código / Ticker</label>
+                <Input
+                  value={symbol}
+                  onChange={(e) => setSymbol(e.target.value)}
+                  placeholder="Ex: ITSA4, VOO, BTC"
+                  required
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-medium">Instituição</label>
+                <Input
+                  value={institution}
+                  onChange={(e) => setInstitution(e.target.value)}
+                  placeholder="Ex: Inter, Itaú, Binance"
+                  required
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-xs font-medium">Nome do Ativo</label>
+              <Input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Ex: Tesouro Selic 2029"
+                required
+              />
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <label className="text-xs font-medium">Classe</label>
+                <Select
+                  value={assetClass}
+                  onValueChange={(v) => setAssetClass(v as AssetClass)}
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {ALL_CLASSES.map((cls) => (
+                      <SelectItem key={cls} value={cls}>
+                        {ASSET_CLASS_LABELS[cls]}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-medium">Moeda</label>
+                <Select
+                  value={assetCurrency}
+                  onValueChange={(v) => setAssetCurrency(v as "BRL" | "USD")}
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="BRL">BRL (R$)</SelectItem>
+                    <SelectItem value="USD">USD ($)</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div className="space-y-1">
+                <label className="text-xs font-medium">Quantidade</label>
+                <Input
+                  type="number"
+                  step="0.00000001"
+                  min="0"
+                  value={quantity}
+                  onChange={(e) => setQuantity(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-medium">Preço Médio</label>
+                <Input
+                  type="number"
+                  step="0.0001"
+                  min="0"
+                  value={averagePrice}
+                  onChange={(e) => setAveragePrice(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-medium">Preço Atual</label>
+                <Input
+                  type="number"
+                  step="0.0001"
+                  min="0"
+                  value={currentPrice}
+                  onChange={(e) => setCurrentPrice(e.target.value)}
+                  required
+                />
+              </div>
+            </div>
+
+            <label className="flex items-center gap-2 text-xs text-muted-foreground">
+              <input
+                type="checkbox"
+                checked={isLiquid}
+                onChange={(e) => setIsLiquid(e.target.checked)}
+                className="h-4 w-4 rounded border-input"
+              />
+              Liquidez diária (entra no cálculo da Reserva de Emergência)
+            </label>
+
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setAssetDialogOpen(false)}
+              >
+                Cancelar
+              </Button>
+              <Button type="submit" disabled={isPending}>
+                {isPending ? "Salvando..." : "Salvar Ativo"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
