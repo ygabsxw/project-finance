@@ -1,0 +1,135 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum AccountType {
+  CHECKING
+  CREDIT_CARD
+  INVESTMENT
+  CRYPTO_WALLET
+}
+
+enum TransactionType {
+  INCOME
+  EXPENSE
+}
+
+enum RecurrenceType {
+  MONTHLY_FIXED
+  SUBSCRIPTION
+  VARIABLE
+  NONE
+}
+
+enum AssetClass {
+  FIXED_INCOME
+  BR_STOCK
+  FII
+  US_STOCK
+  CRYPTO
+  CASH
+}
+
+model Account {
+  id           String        @id @default(cuid())
+  externalId   String?       @unique
+  name         String
+  institution  String
+  type         AccountType
+  balance      Decimal       @db.Decimal(14, 2)
+  currency     String        @default("BRL")
+  lastSyncAt   DateTime?
+  transactions Transaction[]
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+}
+
+model Transaction {
+  id                 String              @id @default(cuid())
+  externalId         String?             @unique
+  accountId          String
+  account            Account             @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  date               DateTime
+  amount             Decimal             @db.Decimal(14, 2)
+  type               TransactionType
+  category           String
+  description        String
+  rawDescription     String
+  explanation        String
+  isRecurring        Boolean             @default(false)
+  recurrenceType     RecurrenceType      @default(NONE)
+  isInternalTransfer Boolean             @default(false)
+  ruleId             String?
+  rule               ClassificationRule? @relation(fields: [ruleId], references: [id], onDelete: SetNull)
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+
+  @@index([date])
+  @@index([category])
+  @@index([accountId])
+}
+
+model ClassificationRule {
+  id                   String           @id @default(cuid())
+  name                 String
+  institutionFilter    String?
+  keywordPattern       String?
+  transactionType      TransactionType?
+  minAmount            Decimal?         @db.Decimal(14, 2)
+  maxAmount            Decimal?         @db.Decimal(14, 2)
+  dayOfMonthStart      Int?
+  dayOfMonthEnd        Int?
+  targetCategory       String
+  targetRecurrenceType RecurrenceType   @default(NONE)
+  generatedExplanation String
+  isInternalTransfer   Boolean          @default(false)
+  priority             Int              @default(0)
+  isActive             Boolean          @default(true)
+  transactions         Transaction[]
+  createdAt            DateTime         @default(now())
+}
+
+model Asset {
+  id           String     @id @default(cuid())
+  externalId   String?    @unique
+  symbol       String
+  name         String
+  assetClass   AssetClass
+  institution  String
+  quantity     Decimal    @db.Decimal(18, 8)
+  averagePrice Decimal    @db.Decimal(14, 4)
+  currentPrice Decimal    @db.Decimal(14, 4)
+  currency     String     @default("BRL")
+  isLiquid     Boolean    @default(false)
+  updatedAt    DateTime   @updatedAt
+}
+
+model AllocationTarget {
+  id               String     @id @default(cuid())
+  assetClass       AssetClass @unique
+  targetPercentage Decimal    @db.Decimal(5, 2)
+}
+
+model BudgetLimit {
+  id           String  @id @default(cuid())
+  category     String  @unique
+  monthlyLimit Decimal @db.Decimal(14, 2)
+}
+
+model NetWorthSnapshot {
+  id             String   @id @default(cuid())
+  date           DateTime @unique
+  totalBrl       Decimal  @db.Decimal(14, 2)
+  totalUsd       Decimal  @db.Decimal(14, 2)
+  cashBrl        Decimal  @db.Decimal(14, 2)
+  fixedIncomeBrl Decimal  @db.Decimal(14, 2)
+  equitiesBrl    Decimal  @db.Decimal(14, 2)
+  cryptoBrl      Decimal  @db.Decimal(14, 2)
+  usdBrlRate     Decimal  @db.Decimal(10, 4)
+}
