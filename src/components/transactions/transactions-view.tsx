@@ -182,6 +182,27 @@ export function TransactionsView({
     return Array.from(set).sort((a, b) => a.localeCompare(b, "pt-BR"));
   }, [transactions]);
 
+  const monthOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const tx of transactions) {
+      const d = new Date(tx.dateIso);
+      const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+      if (!map.has(key)) {
+        map.set(
+          key,
+          d.toLocaleDateString("pt-BR", {
+            timeZone: "UTC",
+            month: "short",
+            year: "2-digit",
+          }),
+        );
+      }
+    }
+    return Array.from(map.entries())
+      .sort(([a], [b]) => b.localeCompare(a))
+      .map(([key, label]) => ({ key, label }));
+  }, [transactions]);
+
   const filteredData = useMemo(() => {
     const query = search.trim().toLowerCase();
     const now = new Date();
@@ -210,19 +231,28 @@ export function TransactionsView({
 
       if (periodFilter !== "ALL") {
         const d = new Date(tx.dateIso);
-        const diffDays = (now.getTime() - d.getTime()) / (1000 * 60 * 60 * 24);
-        if (
-          periodFilter === "CURRENT_MONTH" &&
-          (d.getUTCFullYear() !== currentYear ||
-            d.getUTCMonth() !== currentMonth)
-        ) {
-          return false;
-        }
-        if (periodFilter === "LAST_30" && diffDays > 30) {
-          return false;
-        }
-        if (periodFilter === "LAST_90" && diffDays > 90) {
-          return false;
+        if (periodFilter.startsWith("MONTH:")) {
+          const targetKey = periodFilter.slice("MONTH:".length);
+          const txKey = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+          if (txKey !== targetKey) {
+            return false;
+          }
+        } else {
+          const diffDays =
+            (now.getTime() - d.getTime()) / (1000 * 60 * 60 * 24);
+          if (
+            periodFilter === "CURRENT_MONTH" &&
+            (d.getUTCFullYear() !== currentYear ||
+              d.getUTCMonth() !== currentMonth)
+          ) {
+            return false;
+          }
+          if (periodFilter === "LAST_30" && diffDays > 30) {
+            return false;
+          }
+          if (periodFilter === "LAST_90" && diffDays > 90) {
+            return false;
+          }
         }
       }
 
@@ -778,6 +808,11 @@ export function TransactionsView({
               <SelectItem value="CURRENT_MONTH">Mês atual</SelectItem>
               <SelectItem value="LAST_30">Últimos 30 dias</SelectItem>
               <SelectItem value="LAST_90">Últimos 90 dias</SelectItem>
+              {monthOptions.map((m) => (
+                <SelectItem key={m.key} value={`MONTH:${m.key}`}>
+                  Mês: {m.label}
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
 

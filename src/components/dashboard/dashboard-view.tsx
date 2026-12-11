@@ -1,7 +1,9 @@
 "use client";
 
+import { AccountType } from "@prisma/client";
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
+import { useEffect, useMemo, useState, useTransition } from "react";
 import {
   AlertTriangle,
   ArrowDownRight,
@@ -10,7 +12,9 @@ import {
   CheckCircle2,
   Info,
   Landmark,
+  Pencil,
   PiggyBank,
+  Plus,
   ShieldAlert,
   TrendingUp,
   Wallet,
@@ -30,6 +34,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { upsertManualAccountAction } from "@/actions/accounts";
 import { useCurrency } from "@/components/providers/currency-provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -40,14 +45,34 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type {
   EmergencyFundSummary,
   Recommendation,
   RecommendationSeverity,
 } from "@/lib/engines/advisor";
-import { formatDateShortBr, formatPercent } from "@/lib/format";
+import {
+  ACCOUNT_TYPE_LABELS,
+  formatDateShortBr,
+  formatPercent,
+} from "@/lib/format";
 
 export interface AllocationSlice {
   name: string;
@@ -66,14 +91,15 @@ export interface MonthlyCashflowPoint {
   expenseBrl: number;
 }
 
-export interface ExpenseTransactionItem {
-  dateIso: string;
-  amountBrl: number;
-  category: string;
-  description: string;
+export interface DashboardAccountItem {
+  id: string;
+  name: string;
+  institution: string;
+  type: AccountType;
+  balance: number;
+  currency: "BRL" | "USD";
+  sourceLabel: "Open Finance" | "Binance" | "Manual";
 }
-
-type ExpensePeriod = "CURRENT_MONTH" | "LAST_30" | "LAST_90";
 
 export interface DashboardViewProps {
   kpis: {
@@ -84,13 +110,13 @@ export interface DashboardViewProps {
     monthlyExpenseBrl: number;
     savingsRatePct: number;
   };
+  accounts: DashboardAccountItem[];
   emergencyFund: EmergencyFundSummary;
   allocationByClass: AllocationSlice[];
   allocationByInstitution: AllocationSlice[];
   allocationByCurrency: AllocationSlice[];
   snapshots: SnapshotPoint[];
   monthlyCashflow: MonthlyCashflowPoint[];
-  expenseTransactions: ExpenseTransactionItem[];
   recommendations: Recommendation[];
 }
 
@@ -138,23 +164,78 @@ function getSeverityMeta(severity: RecommendationSeverity) {
 
 export function DashboardView({
   kpis,
+  accounts,
   emergencyFund,
   allocationByClass,
   allocationByInstitution,
   allocationByCurrency,
   snapshots,
   monthlyCashflow,
-  expenseTransactions,
   recommendations,
 }: DashboardViewProps) {
+  const router = useRouter();
   const { currency, convertFromBrl, formatMoney } = useCurrency();
   const [mounted, setMounted] = useState(false);
-  const [expensePeriod, setExpensePeriod] =
-    useState<ExpensePeriod>("CURRENT_MONTH");
+  const [isPending, startTransition] = useTransition();
+
+  // Manual account balance modal state
+  const [accDialogOpen, setAccDialogOpen] = useState(false);
+  const [editingAccId, setEditingAccId] = useState<string | undefined>();
+  const [accName, setAccName] = useState("");
+  const [accInstitution, setAccInstitution] = useState("");
+  const [accType, setAccType] = useState<AccountType>(AccountType.CHECKING);
+  const [accBalance, setAccBalance] = useState("");
+  const [accCurrency, setAccCurrency] = useState<"BRL" | "USD">("BRL");
+  const [accError, setAccError] = useState<string | null>(null);
 
   useEffect(() => {
     setMounted(true);
   }, []);
+
+  function openNewAccountModal() {
+    setEditingAccId(undefined);
+    setAccName("");
+    setAccInstitution("");
+    setAccType(AccountType.CHECKING);
+    setAccBalance("");
+    setAccCurrency("BRL");
+    setAccError(null);
+    setAccDialogOpen(true);
+  }
+
+  function openEditAccountModal(acc: DashboardAccountItem) {
+    setEditingAccId(acc.id);
+    setAccName(acc.name);
+    setAccInstitution(acc.institution);
+    setAccType(acc.type);
+    setAccBalance(String(acc.balance));
+    setAccCurrency(acc.currency);
+    setAccError(null);
+    setAccDialogOpen(true);
+  }
+
+  function handleSaveAccount(e: React.FormEvent) {
+    e.preventDefault();
+    setAccError(null);
+    startTransition(async () => {
+      try {
+        await upsertManualAccountAction({
+          id: editingAccId,
+          name: accName,
+          institution: accInstitution,
+          type: accType,
+          balance: Number(accBalance),
+          currency: accCurrency,
+        });
+        setAccDialogOpen(false);
+        router.refresh();
+      } catch (err) {
+        setAccError(
+          err instanceof Error ? err.message : "Erro ao salvar conta.",
+        );
+      }
+    });
+  }
 
   const evolutionData = useMemo(
     () =>
@@ -176,77 +257,6 @@ export function DashboardView({
       })),
     [monthlyCashflow, convertFromBrl],
   );
-
-  const expenseBreakdown = useMemo(() => {
-    const now = new Date();
-    const currentYear = now.getUTCFullYear();
-    const currentMonth = now.getUTCMonth();
-
-    const filtered = expenseTransactions.filter((item) => {
-      const d = new Date(item.dateIso);
-      if (expensePeriod === "CURRENT_MONTH") {
-        return (
-          d.getUTCFullYear() === currentYear &&
-          d.getUTCMonth() === currentMonth
-        );
-      }
-      const diffDays = (now.getTime() - d.getTime()) / (1000 * 60 * 60 * 24);
-      return expensePeriod === "LAST_30" ? diffDays <= 30 : diffDays <= 90;
-    });
-
-    const totalBrl = filtered.reduce((sum, item) => sum + item.amountBrl, 0);
-
-    const byCategoryMap = new Map<string, number>();
-    const byMerchantMap = new Map<
-      string,
-      { valueBrl: number; category: string; count: number }
-    >();
-
-    for (const item of filtered) {
-      byCategoryMap.set(
-        item.category,
-        (byCategoryMap.get(item.category) ?? 0) + item.amountBrl,
-      );
-
-      const merchantName = item.description.trim() || item.category;
-      const existing = byMerchantMap.get(merchantName) ?? {
-        valueBrl: 0,
-        category: item.category,
-        count: 0,
-      };
-      existing.valueBrl += item.amountBrl;
-      existing.count += 1;
-      byMerchantMap.set(merchantName, existing);
-    }
-
-    const byCategory = Array.from(byCategoryMap.entries())
-      .map(([name, valueBrl]) => ({
-        name,
-        valueBrl,
-        value: Number(convertFromBrl(valueBrl).toFixed(2)),
-        percentage: totalBrl > 0 ? (valueBrl / totalBrl) * 100 : 0,
-      }))
-      .sort((a, b) => b.valueBrl - a.valueBrl);
-
-    const topMerchants = Array.from(byMerchantMap.entries())
-      .map(([name, info]) => ({
-        name,
-        shortName: name.length > 22 ? `${name.slice(0, 20)}…` : name,
-        valueBrl: info.valueBrl,
-        value: Number(convertFromBrl(info.valueBrl).toFixed(2)),
-        category: info.category,
-        count: info.count,
-        percentage: totalBrl > 0 ? (info.valueBrl / totalBrl) * 100 : 0,
-      }))
-      .sort((a, b) => b.valueBrl - a.valueBrl)
-      .slice(0, 8);
-
-    return {
-      totalBrl,
-      byCategory,
-      topMerchants,
-    };
-  }, [expenseTransactions, expensePeriod, convertFromBrl]);
 
   const emergencyPct = Math.min(
     100,
@@ -629,196 +639,70 @@ export function DashboardView({
         </Card>
       </section>
 
-      {/* Expense Breakdown Section */}
-      <section className="space-y-4">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      {/* Accounts & Balances Section (supports manual balance updates for Flash/Nomad/Revolut) */}
+      <Card>
+        <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h2 className="text-lg font-semibold tracking-tight">
-              Análise de Gastos
-            </h2>
-            <p className="text-sm text-muted-foreground">
-              Total gasto no período:{" "}
-              <span className="font-semibold text-foreground">
-                {formatMoney(expenseBreakdown.totalBrl)}
-              </span>{" "}
-              (desconsiderando transferências internas).
-            </p>
+            <CardTitle className="text-base">Contas & Saldos</CardTitle>
+            <CardDescription>
+              Saldos sincronizados via Open Finance/Binance ou atualizados
+              manualmente (Flash VA, Nomad, Revolut, Inter Global).
+            </CardDescription>
           </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={openNewAccountModal}
+          >
+            <Plus className="mr-1.5 h-3.5 w-3.5" />
+            Conta Manual
+          </Button>
+        </CardHeader>
+        <CardContent>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {accounts.map((acc) => (
+              <div
+                key={acc.id}
+                className="flex items-center justify-between gap-3 rounded-lg border p-3"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="truncate text-sm font-medium">
+                      {acc.institution}
+                    </span>
+                    <Badge variant="outline" className="text-[10px]">
+                      {acc.sourceLabel}
+                    </Badge>
+                  </div>
+                  <div className="truncate text-xs text-muted-foreground">
+                    {acc.name} • {ACCOUNT_TYPE_LABELS[acc.type]}
+                  </div>
+                </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <Button asChild size="sm" variant="outline">
-              <Link href="/gastos">
-                Ver Gastos & Cartões
-                <ArrowRight className="ml-1.5 h-3.5 w-3.5" />
-              </Link>
-            </Button>
-
-            <Tabs
-              value={expensePeriod}
-              onValueChange={(v) => setExpensePeriod(v as ExpensePeriod)}
-            >
-              <TabsList>
-                <TabsTrigger value="CURRENT_MONTH">Mês atual</TabsTrigger>
-                <TabsTrigger value="LAST_30">30 dias</TabsTrigger>
-                <TabsTrigger value="LAST_90">90 dias</TabsTrigger>
-              </TabsList>
-            </Tabs>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <span className="text-sm font-semibold">
+                    {formatMoney(acc.balance, acc.currency)}
+                  </span>
+                  {acc.sourceLabel === "Manual" ? (
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant="ghost"
+                      className="h-7 w-7"
+                      onClick={() => openEditAccountModal(acc)}
+                      title="Atualizar saldo"
+                      aria-label="Atualizar saldo"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
+            ))}
           </div>
-        </div>
-
-        <div className="grid gap-6 lg:grid-cols-2">
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-base">Gastos por Categoria</CardTitle>
-              <CardDescription>
-                Distribuição das despesas reais por categoria em {currency}.
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="h-64 w-full min-w-0">
-                {mounted && expenseBreakdown.byCategory.length > 0 ? (
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart
-                      data={expenseBreakdown.byCategory}
-                      layout="vertical"
-                      margin={{ left: 8, right: 16 }}
-                    >
-                      <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-                      <XAxis type="number" tick={{ fontSize: 11 }} />
-                      <YAxis
-                        type="category"
-                        dataKey="name"
-                        width={96}
-                        tick={{ fontSize: 11 }}
-                      />
-                      <Tooltip
-                        formatter={(value) =>
-                          formatMoney(Number(value ?? 0), currency)
-                        }
-                      />
-                      <Bar dataKey="value" name="Gasto" radius={[0, 4, 4, 0]}>
-                        {expenseBreakdown.byCategory.map((item, idx) => (
-                          <Cell
-                            key={item.name}
-                            fill={CHART_COLORS[idx % CHART_COLORS.length]}
-                          />
-                        ))}
-                      </Bar>
-                    </BarChart>
-                  </ResponsiveContainer>
-                ) : (
-                  <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-                    Sem despesas registradas neste período.
-                  </div>
-                )}
-              </div>
-
-              {expenseBreakdown.byCategory.length > 0 ? (
-                <div className="space-y-1.5 border-t pt-3">
-                  {expenseBreakdown.byCategory.map((item, idx) => (
-                    <div
-                      key={item.name}
-                      className="flex items-center justify-between text-xs"
-                    >
-                      <div className="flex items-center gap-2">
-                        <span
-                          className="h-2.5 w-2.5 rounded-full"
-                          style={{
-                            backgroundColor:
-                              CHART_COLORS[idx % CHART_COLORS.length],
-                          }}
-                        />
-                        <span className="font-medium">{item.name}</span>
-                      </div>
-                      <div>
-                        <span className="font-semibold">
-                          {formatMoney(item.valueBrl)}
-                        </span>
-                        <span className="ml-2 text-muted-foreground">
-                          ({formatPercent(item.percentage)})
-                        </span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              ) : null}
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-base">
-                Onde Você Mais Gasta (Top Estabelecimentos)
-              </CardTitle>
-              <CardDescription>
-                Maiores despesas agrupadas por descrição (ex.: iFood, Uber,
-                mercado).
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="h-64 w-full min-w-0">
-                {mounted && expenseBreakdown.topMerchants.length > 0 ? (
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart
-                      data={expenseBreakdown.topMerchants}
-                      layout="vertical"
-                      margin={{ left: 8, right: 16 }}
-                    >
-                      <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-                      <XAxis type="number" tick={{ fontSize: 11 }} />
-                      <YAxis
-                        type="category"
-                        dataKey="shortName"
-                        width={118}
-                        tick={{ fontSize: 11 }}
-                      />
-                      <Tooltip
-                        formatter={(value) =>
-                          formatMoney(Number(value ?? 0), currency)
-                        }
-                      />
-                      <Bar
-                        dataKey="value"
-                        name="Total gasto"
-                        fill="#f43f5e"
-                        radius={[0, 4, 4, 0]}
-                      />
-                    </BarChart>
-                  </ResponsiveContainer>
-                ) : (
-                  <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-                    Sem despesas registradas neste período.
-                  </div>
-                )}
-              </div>
-
-              {expenseBreakdown.topMerchants.length > 0 ? (
-                <div className="space-y-1.5 border-t pt-3">
-                  {expenseBreakdown.topMerchants.map((item) => (
-                    <div
-                      key={item.name}
-                      className="flex items-center justify-between gap-2 text-xs"
-                    >
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span className="truncate font-medium">{item.name}</span>
-                        <Badge variant="outline" className="text-[10px]">
-                          {item.category}
-                        </Badge>
-                        <span className="shrink-0 text-muted-foreground">
-                          ({item.count}x)
-                        </span>
-                      </div>
-                      <span className="shrink-0 font-semibold">
-                        {formatMoney(item.valueBrl)}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              ) : null}
-            </CardContent>
-          </Card>
-        </div>
-      </section>
+        </CardContent>
+      </Card>
 
       {/* Recommendations ("O que fazer agora") */}
       <section className="space-y-3">
@@ -866,6 +750,112 @@ export function DashboardView({
           })}
         </div>
       </section>
+
+      {/* Manual Account Balance Dialog */}
+      <Dialog open={accDialogOpen} onOpenChange={setAccDialogOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
+              {editingAccId ? "Atualizar Saldo da Conta" : "Adicionar Conta Manual"}
+            </DialogTitle>
+            <DialogDescription>
+              Mantenha o saldo atualizado de contas sem Open Finance (Flash VA,
+              Nomad, Revolut, Inter Global).
+            </DialogDescription>
+          </DialogHeader>
+
+          <form onSubmit={handleSaveAccount} className="space-y-3">
+            {accError ? (
+              <div className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                {accError}
+              </div>
+            ) : null}
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <label className="text-xs font-medium">Instituição</label>
+                <Input
+                  value={accInstitution}
+                  onChange={(e) => setAccInstitution(e.target.value)}
+                  placeholder="Ex: Flash, Nomad, Revolut"
+                  required
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-medium">Nome da conta</label>
+                <Input
+                  value={accName}
+                  onChange={(e) => setAccName(e.target.value)}
+                  placeholder="Ex: Cartão Flash (VA)"
+                  required
+                />
+              </div>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div className="space-y-1">
+                <label className="text-xs font-medium">Tipo</label>
+                <Select
+                  value={accType}
+                  onValueChange={(v) => setAccType(v as AccountType)}
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {Object.values(AccountType).map((t) => (
+                      <SelectItem key={t} value={t}>
+                        {ACCOUNT_TYPE_LABELS[t]}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-medium">Moeda</label>
+                <Select
+                  value={accCurrency}
+                  onValueChange={(v) => setAccCurrency(v as "BRL" | "USD")}
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="BRL">BRL (R$)</SelectItem>
+                    <SelectItem value="USD">USD ($)</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-medium">Saldo atual</label>
+                <Input
+                  type="number"
+                  step="0.01"
+                  value={accBalance}
+                  onChange={(e) => setAccBalance(e.target.value)}
+                  placeholder="0.00"
+                  required
+                />
+              </div>
+            </div>
+
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setAccDialogOpen(false)}
+              >
+                Cancelar
+              </Button>
+              <Button type="submit" disabled={isPending}>
+                {isPending ? "Salvando..." : "Salvar Saldo"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

@@ -1,4 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
+import { cache } from "react";
 import type { User } from "@supabase/supabase-js";
 import { isAuthorizedEmail } from "@/lib/auth-email";
 import { createClient } from "@/lib/supabase/server";
@@ -12,11 +13,7 @@ export class UnauthorizedError extends Error {
   }
 }
 
-/**
- * Validates the authenticated Supabase user and ensures their e-mail matches
- * ALLOWED_USER_EMAIL. Intended for Server Components, Server Actions, and Route Handlers.
- */
-export async function requireAuthorizedUser(): Promise<User> {
+const getCachedAuthorizedUser = cache(async (): Promise<User> => {
   const supabase = await createClient();
   const {
     data: { user },
@@ -28,6 +25,15 @@ export async function requireAuthorizedUser(): Promise<User> {
   }
 
   return user;
+});
+
+/**
+ * Validates the authenticated Supabase user and ensures their e-mail matches
+ * ALLOWED_USER_EMAIL. Memoized per request via React.cache() so layout and page
+ * share a single Supabase Auth round-trip.
+ */
+export async function requireAuthorizedUser(): Promise<User> {
+  return getCachedAuthorizedUser();
 }
 
 /**

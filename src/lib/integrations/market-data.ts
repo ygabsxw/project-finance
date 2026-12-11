@@ -5,7 +5,7 @@ import { toNumber } from "@/lib/engines/classifier";
 import { fetchCoinGeckoUsdPrices } from "@/lib/integrations/crypto";
 import { prisma } from "@/lib/prisma";
 
-const CACHE_TTL_MS = 15 * 60 * 1000;
+const CACHE_TTL_MS = 60 * 1000;
 const DEFAULT_USD_BRL = 5.7;
 
 const quoteCache = new Map<string, { value: number; expiresAt: number }>();

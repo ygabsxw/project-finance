@@ -11,15 +11,18 @@ import {
   LineChart,
   LogOut,
   Menu,
+  Moon,
   PieChart,
   RefreshCw,
   ShieldCheck,
   SlidersHorizontal,
+  Sun,
   X,
 } from "lucide-react";
 import { signOutAction } from "@/actions/auth";
 import { triggerManualSyncAction } from "@/actions/sync";
 import { useCurrency } from "@/components/providers/currency-provider";
+import { useTheme } from "@/components/providers/theme-provider";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -31,8 +34,8 @@ interface DashboardShellProps {
 
 const NAV_ITEMS = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
-  { href: "/fluxo", label: "Fluxo de Caixa", icon: ArrowUpDown },
   { href: "/gastos", label: "Gastos & Cartões", icon: CreditCard },
+  { href: "/fluxo", label: "Fluxo de Caixa", icon: ArrowUpDown },
   { href: "/transacoes", label: "Transações", icon: ArrowLeftRight },
   { href: "/investimentos", label: "Investimentos", icon: PieChart },
   { href: "/analise-cripto", label: "Análise Cripto", icon: LineChart },
@@ -47,6 +50,7 @@ export function DashboardShell({
   const pathname = usePathname();
   const router = useRouter();
   const { currency, setCurrency, usdBrlRate } = useCurrency();
+  const { theme, toggleTheme } = useTheme();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
   const [isSyncing, startSyncTransition] = useTransition();
@@ -235,6 +239,22 @@ export function DashboardShell({
                 USD
               </button>
             </div>
+
+            <Button
+              type="button"
+              size="icon"
+              variant="outline"
+              className="h-8 w-8"
+              onClick={toggleTheme}
+              title={theme === "dark" ? "Modo claro" : "Modo escuro"}
+              aria-label="Alternar tema claro/escuro"
+            >
+              {theme === "dark" ? (
+                <Sun className="h-4 w-4" />
+              ) : (
+                <Moon className="h-4 w-4" />
+              )}
+            </Button>
 
             <Button
               type="button"

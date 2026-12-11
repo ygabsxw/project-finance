@@ -173,30 +173,19 @@ export default async function DashboardHomePage() {
       expenseBrl: val.expenseBrl,
     }));
 
-  const accountCurrencyById = new Map(
-    accounts.map((acc) => [acc.id, acc.currency]),
-  );
-
-  const expenseTransactions = transactions
-    .filter(
-      (tx) =>
-        tx.type === TransactionType.EXPENSE &&
-        !tx.isInternalTransfer &&
-        !INTERNAL_CATEGORIES.has(tx.category),
-    )
-    .map((tx) => {
-      const accCurrency = accountCurrencyById.get(tx.accountId) ?? "BRL";
-      return {
-        dateIso: tx.date.toISOString(),
-        amountBrl: convertValueToBrl(
-          Math.abs(toNumber(tx.amount)),
-          accCurrency,
-          usdBrlRate,
-        ),
-        category: tx.category,
-        description: tx.description,
-      };
-    });
+  const serializedAccounts = accounts.map((acc) => ({
+    id: acc.id,
+    name: acc.name,
+    institution: acc.institution,
+    type: acc.type,
+    balance: toNumber(acc.balance),
+    currency: acc.currency.toUpperCase() === "USD" ? ("USD" as const) : ("BRL" as const),
+    sourceLabel: acc.externalId?.startsWith("pluggy-acc-")
+      ? ("Open Finance" as const)
+      : acc.externalId?.startsWith("binance-")
+        ? ("Binance" as const)
+        : ("Manual" as const),
+  }));
 
   return (
     <DashboardView
@@ -208,6 +197,7 @@ export default async function DashboardHomePage() {
         monthlyExpenseBrl,
         savingsRatePct,
       }}
+      accounts={serializedAccounts}
       emergencyFund={advisorOutput.emergencyFund}
       allocationByClass={allocationByClass}
       allocationByInstitution={allocationByInstitution}
@@ -218,7 +208,6 @@ export default async function DashboardHomePage() {
         totalUsd: toNumber(snap.totalUsd),
       }))}
       monthlyCashflow={monthlyCashflow}
-      expenseTransactions={expenseTransactions}
       recommendations={advisorOutput.recommendations}
     />
   );
