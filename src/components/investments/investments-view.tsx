@@ -10,6 +10,7 @@ import {
   updateAllocationTargetsAction,
   upsertAssetAction,
 } from "@/actions/investments";
+import { QuantNewsPanel } from "@/components/investments/quant-news-panel";
 import { useCurrency } from "@/components/providers/currency-provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -48,6 +49,8 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ASSET_CLASS_LABELS, formatPercent } from "@/lib/format";
+import type { PortfolioNewsRadarResult } from "@/lib/ai/insights";
+import type { PortfolioQuantAnalysis } from "@/lib/engines/quant";
 import { cn } from "@/lib/utils";
 
 export interface AssetRow {
@@ -72,6 +75,8 @@ interface InvestmentsViewProps {
   assets: AssetRow[];
   checkingCashBrl: number;
   targets: AllocationTargetRow[];
+  quantAnalysis?: PortfolioQuantAnalysis | null;
+  newsRadar?: PortfolioNewsRadarResult | null;
 }
 
 const ALL_CLASSES = Object.values(AssetClass);
@@ -80,6 +85,8 @@ export function InvestmentsView({
   assets,
   checkingCashBrl,
   targets,
+  quantAnalysis = null,
+  newsRadar = null,
 }: InvestmentsViewProps) {
   const router = useRouter();
   const { usdBrlRate, formatMoney } = useCurrency();
@@ -573,6 +580,8 @@ export function InvestmentsView({
           </div>
         </CardContent>
       </Card>
+
+      <QuantNewsPanel quantAnalysis={quantAnalysis} newsRadar={newsRadar} />
 
       {/* Asset Modal */}
       <Dialog open={assetDialogOpen} onOpenChange={setAssetDialogOpen}>

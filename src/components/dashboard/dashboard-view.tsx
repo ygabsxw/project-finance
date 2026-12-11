@@ -35,6 +35,10 @@ import {
   YAxis,
 } from "recharts";
 import { upsertManualAccountAction } from "@/actions/accounts";
+import {
+  CfoInsightsSection,
+  type CfoInsightCardData,
+} from "@/components/dashboard/cfo-insights-section";
 import { useCurrency } from "@/components/providers/currency-provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -68,6 +72,8 @@ import type {
   Recommendation,
   RecommendationSeverity,
 } from "@/lib/engines/advisor";
+import type { SilentLeakAuditResult } from "@/lib/ai/insights";
+import type { AllMarketIndicators } from "@/lib/integrations/macro-onchain";
 import {
   ACCOUNT_TYPE_LABELS,
   formatDateShortBr,
@@ -118,6 +124,9 @@ export interface DashboardViewProps {
   snapshots: SnapshotPoint[];
   monthlyCashflow: MonthlyCashflowPoint[];
   recommendations: Recommendation[];
+  cfoInsight?: CfoInsightCardData | null;
+  silentLeakAudit?: SilentLeakAuditResult | null;
+  indicators?: AllMarketIndicators | null;
 }
 
 const CHART_COLORS = [
@@ -172,6 +181,9 @@ export function DashboardView({
   snapshots,
   monthlyCashflow,
   recommendations,
+  cfoInsight = null,
+  silentLeakAudit = null,
+  indicators = null,
 }: DashboardViewProps) {
   const router = useRouter();
   const { currency, convertFromBrl, formatMoney } = useCurrency();
@@ -750,6 +762,12 @@ export function DashboardView({
           })}
         </div>
       </section>
+
+      <CfoInsightsSection
+        cfoInsight={cfoInsight}
+        silentLeakAudit={silentLeakAudit}
+        indicators={indicators}
+      />
 
       {/* Manual Account Balance Dialog */}
       <Dialog open={accDialogOpen} onOpenChange={setAccDialogOpen}>

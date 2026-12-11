@@ -11,6 +11,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { CryptoThermometerPanel } from "@/components/crypto/crypto-thermometer-panel";
 import { useCurrency } from "@/components/providers/currency-provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -21,6 +22,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import type { CryptoQuantResult } from "@/lib/engines/quant";
 import { formatCurrency } from "@/lib/format";
 import type {
   AnalysisAssetId,
@@ -28,11 +30,14 @@ import type {
   MarketOverviewCard,
   TimeframeId,
 } from "@/lib/integrations/crypto-analysis";
+import type { AllMarketIndicators } from "@/lib/integrations/macro-onchain";
 import { cn } from "@/lib/utils";
 
 interface CryptoAnalysisViewProps {
   initialCards: MarketOverviewCard[];
   initialHistory: AssetHistoryResponse;
+  indicators?: AllMarketIndicators | null;
+  cryptoQuant?: CryptoQuantResult | null;
 }
 
 const TIMEFRAMES: Array<{ id: TimeframeId; label: string }> = [
@@ -77,6 +82,8 @@ function formatAxisOrTooltipPrice(
 export function CryptoAnalysisView({
   initialCards,
   initialHistory,
+  indicators = null,
+  cryptoQuant = null,
 }: CryptoAnalysisViewProps) {
   const { currency: globalCurrency, usdBrlRate } = useCurrency();
   const [mounted, setMounted] = useState(false);
@@ -378,6 +385,11 @@ export function CryptoAnalysisView({
           </div>
         </CardContent>
       </Card>
+
+      <CryptoThermometerPanel
+        indicators={indicators}
+        cryptoQuant={cryptoQuant}
+      />
     </div>
   );
 }

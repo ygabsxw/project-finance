@@ -16,11 +16,13 @@ import {
   RefreshCw,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   Sun,
   X,
 } from "lucide-react";
 import { signOutAction } from "@/actions/auth";
 import { triggerManualSyncAction } from "@/actions/sync";
+import { PortfolioChatDrawer } from "@/components/chat/portfolio-chat-drawer";
 import { useCurrency } from "@/components/providers/currency-provider";
 import { useTheme } from "@/components/providers/theme-provider";
 import { Button } from "@/components/ui/button";
@@ -52,6 +54,7 @@ export function DashboardShell({
   const { currency, setCurrency, usdBrlRate } = useCurrency();
   const { theme, toggleTheme } = useTheme();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [chatOpen, setChatOpen] = useState(false);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
   const [isSyncing, startSyncTransition] = useTransition();
 
@@ -260,6 +263,16 @@ export function DashboardShell({
               type="button"
               size="sm"
               variant="outline"
+              onClick={() => setChatOpen(true)}
+            >
+              <Sparkles className="h-4 w-4 text-emerald-600 dark:text-emerald-400 sm:mr-2" />
+              <span className="hidden sm:inline">Chat IA</span>
+            </Button>
+
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
               onClick={handleSync}
               disabled={isSyncing}
             >
@@ -275,6 +288,8 @@ export function DashboardShell({
 
         <main className="mx-auto max-w-7xl p-4 sm:p-6">{children}</main>
       </div>
+
+      <PortfolioChatDrawer open={chatOpen} onClose={() => setChatOpen(false)} />
     </div>
   );
 }

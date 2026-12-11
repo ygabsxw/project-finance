@@ -1,10 +1,17 @@
 import { AccountType, AssetClass, TransactionType } from "@prisma/client";
 import { redirect } from "next/navigation";
+import type { CfoInsightCardData } from "@/components/dashboard/cfo-insights-section";
 import { DashboardView } from "@/components/dashboard/dashboard-view";
+import {
+  SILENT_LEAKS_CACHE_KEY,
+  type MonthlyCfoMetrics,
+  type SilentLeakAuditResult,
+} from "@/lib/ai/insights";
 import { requireAuthorizedUser, UnauthorizedError } from "@/lib/auth-guard";
 import { generateRecommendations } from "@/lib/engines/advisor";
 import { toNumber } from "@/lib/engines/classifier";
 import { ASSET_CLASS_LABELS } from "@/lib/format";
+import { getAllMarketIndicators } from "@/lib/integrations/macro-onchain";
 import { prisma } from "@/lib/prisma";
 
 export const dynamic = "force-dynamic";
@@ -27,15 +34,29 @@ export default async function DashboardHomePage() {
     throw error;
   }
 
-  const [accounts, assets, allocationTargets, budgetLimits, transactions, snapshots] =
-    await Promise.all([
-      prisma.account.findMany(),
-      prisma.asset.findMany(),
-      prisma.allocationTarget.findMany(),
-      prisma.budgetLimit.findMany(),
-      prisma.transaction.findMany({ orderBy: { date: "asc" } }),
-      prisma.netWorthSnapshot.findMany({ orderBy: { date: "asc" }, take: 90 }),
-    ]);
+  const [
+    accounts,
+    assets,
+    allocationTargets,
+    budgetLimits,
+    transactions,
+    snapshots,
+    latestMonthlyInsight,
+    cachedLeakAudit,
+    indicators,
+  ] = await Promise.all([
+    prisma.account.findMany(),
+    prisma.asset.findMany(),
+    prisma.allocationTarget.findMany(),
+    prisma.budgetLimit.findMany(),
+    prisma.transaction.findMany({ orderBy: { date: "asc" } }),
+    prisma.netWorthSnapshot.findMany({ orderBy: { date: "asc" }, take: 90 }),
+    prisma.monthlyInsight.findFirst({ orderBy: { monthKey: "desc" } }),
+    prisma.marketIndicatorCache.findUnique({
+      where: { key: SILENT_LEAKS_CACHE_KEY },
+    }),
+    getAllMarketIndicators().catch(() => null),
+  ]);
 
   const usdBrlRate =
     snapshots.length > 0
@@ -49,6 +70,7 @@ export default async function DashboardHomePage() {
     budgetLimits,
     transactions,
     usdBrlRate,
+    indicators,
   });
 
   const checkingBalanceBrl = advisorOutput.checkingTotalBrl;
@@ -187,6 +209,25 @@ export default async function DashboardHomePage() {
         : ("Manual" as const),
   }));
 
+  const serializedCfoInsight: CfoInsightCardData | null = latestMonthlyInsight
+    ? {
+        id: latestMonthlyInsight.id,
+        monthKey: latestMonthlyInsight.monthKey,
+        wentWell: latestMonthlyInsight.wentWell,
+        watchOut: latestMonthlyInsight.watchOut,
+        actionPlan: latestMonthlyInsight.actionPlan,
+        modelUsed: latestMonthlyInsight.modelUsed,
+        updatedAtIso: latestMonthlyInsight.updatedAt.toISOString(),
+        summary:
+          (latestMonthlyInsight.summaryJson as unknown as MonthlyCfoMetrics) ??
+          null,
+      }
+    : null;
+
+  const serializedLeakAudit: SilentLeakAuditResult | null = cachedLeakAudit
+    ? (cachedLeakAudit.payloadJson as unknown as SilentLeakAuditResult)
+    : null;
+
   return (
     <DashboardView
       kpis={{
@@ -209,6 +250,9 @@ export default async function DashboardHomePage() {
       }))}
       monthlyCashflow={monthlyCashflow}
       recommendations={advisorOutput.recommendations}
+      cfoInsight={serializedCfoInsight}
+      silentLeakAudit={serializedLeakAudit}
+      indicators={indicators}
     />
   );
 }

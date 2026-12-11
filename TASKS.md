@@ -94,11 +94,11 @@
 - [x] **Validação da Fase 6:** Executar `npx tsc --noEmit` e validar os cálculos quantitativos + fallback determinístico sem chaves de IA.
 
 ### Fase 7 (v0.2 — Etapa 3): Interface v0.2 & Chat com a Carteira
-- [ ] **7.1 Chat com a Carteira (`src/app/api/chat/route.ts` + painel lateral):**
+- [x] **7.1 Chat com a Carteira (`src/app/api/chat/route.ts` + painel lateral):**
   - Implementar endpoint com Vercel AI SDK + Tools de leitura protegidas por `requireAuthorizedUser()` (`getSpendingByCategory`, `getPortfolioAllocation`, `searchTransactions`, `getMacroAndCryptoIndicators`).
   - Adicionar drawer/painel lateral de Chat acessível pelo Dashboard.
-- [ ] **7.2 Cards de CFO & Vazamentos no Dashboard:** Exibir o diagnóstico `MonthlyInsight` (com botão *Gerar/Atualizar Análise*), alertas do Caçador de Vazamentos e resumo Macro (Selic + IPCA 12m).
-- [ ] **7.3 Painel Quantitativo em Investimentos & Análise Cripto:**
+- [x] **7.2 Cards de CFO & Vazamentos no Dashboard:** Exibir o diagnóstico `MonthlyInsight` (com botão *Gerar/Atualizar Análise*), alertas do Caçador de Vazamentos e resumo Macro (Selic + IPCA 12m).
+- [x] **7.3 Painel Quantitativo em Investimentos & Análise Cripto:**
   - Em `/investimentos`: exibir Volatilidade/Sharpe, Scoring Fundamentalista e Radar de Notícias da carteira.
   - Em `/analise-cripto`: exibir Termômetro do Bitcoin (Múltiplo de Mayer + MVRV + Fear & Greed) e sinal de bandas `±5%` / `USDC`.
-- [ ] **7.4 Auditoria Final v0.2:** Rodar `npx tsc --noEmit`, `npm run build` e conferir `git status` garantindo zero segredos ou regressões.
+- [x] **7.4 Auditoria Final v0.2:** Rodar `npx tsc --noEmit`, `npm run build` e conferir `git status` garantindo zero segredos ou regressões.

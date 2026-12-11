@@ -1,8 +1,10 @@
 import { AccountType } from "@prisma/client";
 import { redirect } from "next/navigation";
 import { InvestmentsView } from "@/components/investments/investments-view";
+import { fetchPortfolioNewsRadar } from "@/lib/ai/insights";
 import { requireAuthorizedUser, UnauthorizedError } from "@/lib/auth-guard";
 import { toNumber } from "@/lib/engines/classifier";
+import { analyzePortfolioQuant } from "@/lib/engines/quant";
 import { prisma } from "@/lib/prisma";
 
 export const dynamic = "force-dynamic";
@@ -17,7 +19,14 @@ export default async function InvestmentsPage() {
     throw error;
   }
 
-  const [assets, checkingAccounts, targets, latestSnapshot] = await Promise.all([
+  const [
+    assets,
+    checkingAccounts,
+    targets,
+    latestSnapshot,
+    quantAnalysis,
+    newsRadar,
+  ] = await Promise.all([
     prisma.asset.findMany({
       orderBy: [{ assetClass: "asc" }, { symbol: "asc" }],
     }),
@@ -30,6 +39,8 @@ export default async function InvestmentsPage() {
       orderBy: { date: "desc" },
       select: { usdBrlRate: true },
     }),
+    analyzePortfolioQuant().catch(() => null),
+    fetchPortfolioNewsRadar().catch(() => null),
   ]);
 
   const usdBrlRate = latestSnapshot
@@ -60,6 +71,8 @@ export default async function InvestmentsPage() {
         assetClass: t.assetClass,
         targetPercentage: toNumber(t.targetPercentage),
       }))}
+      quantAnalysis={quantAnalysis}
+      newsRadar={newsRadar}
     />
   );
 }
