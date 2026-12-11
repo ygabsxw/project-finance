@@ -136,3 +136,23 @@ model NetWorthSnapshot {
   cryptoBrl      Decimal  @db.Decimal(14, 2)
   usdBrlRate     Decimal  @db.Decimal(10, 4)
 }
+
+model MonthlyInsight {
+  id          String   @id @default(cuid())
+  monthKey    String   @unique
+  summaryJson Json
+  wentWell    String
+  watchOut    String
+  actionPlan  String
+  modelUsed   String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model MarketIndicatorCache {
+  id          String   @id @default(cuid())
+  key         String   @unique
+  payloadJson Json
+  expiresAt   DateTime
+  updatedAt   DateTime @updatedAt
+}

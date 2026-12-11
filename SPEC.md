@@ -47,10 +47,33 @@ Além de exibir saldos e extratos, o sistema deve **explicar automaticamente a o
 - **Dados Iniciais Seguros:** O `seed` deve usar exclusivamente valores e identificadores fictícios, permitindo testar o sistema antes da inserção das chaves reais no `.env` local.
 - **Blindagem de Dados Financeiros:** Como o sistema centraliza saldos, extratos e investimentos reais, o acesso deve ser restrito a um único e-mail autorizado, com RLS ativo no banco, chaves de corretoras restritas a permissão de leitura (*Read-Only*) e proteção estrita contra vazamento de credenciais no repositório Git.
 
-## 5. Não Fazer Agora (Escopo v2+)
+## 5. Escopo v0.2 — Inteligência Artificial & Motores Quantitativos (Free Tier)
+
+Seguindo a regra central **TypeScript calcula, IA explica**: 100% dos cálculos financeiros, consultas ao banco e métricas quantitativas rodam em TypeScript determinístico; os modelos de IA recebem exclusivamente dados estruturados e anonimizados.
+
+### Fluxo 6: Camada de IA & Privacidade (Finanças Pessoais)
+- **Sanitizador Obrigatório (`sanitizer.ts`):** Remove CPF, números de conta/agência, chaves Pix, e-mail do titular e nomes de pessoas físicas antes de enviar qualquer payload a provedores externos de IA.
+- **Fechamento Mensal ("CFO Pessoal" — `MonthlyInsight`):** Diagnóstico mensal automático (todo dia 1º ou sob demanda) salvo em banco com 3 blocos: *O que foi bem*, *Pontos de atenção* e *Plano de ação para o próximo mês*.
+- **Classificador Inteligente de Fallback:** Classificação em lote (JSON + Zod) de transações desconhecidas que não casaram com nenhuma `ClassificationRule`, preenchendo `category` e `explanation` e permitindo transformar em regra com 1 clique.
+- **Caçador de Vazamentos Silenciosos:** Auditoria semanal sobre gastos recorrentes (`isRecurring = true` nos últimos 90 dias) detectando aumentos silenciosos, assinaturas duplicadas e gastos pequenos de alto impacto anual.
+- **Chat com a Sua Carteira (Tool Calling):** Painel lateral conectado a ferramentas de leitura (`getSpendingByCategory`, `getPortfolioAllocation`, `searchTransactions`, `getCryptoIndicators`) para responder perguntas com base em consultas reais ao PostgreSQL.
+
+### Fluxo 7: Motor Quantitativo TradFi (Renda Fixa, Ações & FIIs)
+- **Rebalanceamento Dinâmico por Aportes (Sem Vendas):** Aponta onde alocar o próximo aporte mensal para corrigir desvios de `AllocationTarget` sem gerar imposto por vendas.
+- **Paridade de Risco e Volatilidade Histórica:** Cálculo de desvio-padrão (90–180 dias via `yahoo-finance2`) e Índice de Sharpe da carteira, alertando concentração excessiva de risco.
+- **Filtros Fundamentalistas (Scoring Objetivo):** Ranking matemático (ex.: Fórmula Mágica `EV/EBIT + ROIC` e qualidade/dividendos `Dívida Líquida/EBITDA`, lucro consistente e DY) usando dados gratuitos de `brapi.dev` / `yahoo-finance2` (tolerante a campos parciais).
+- **Contexto Macroeconômico Oficial (BCB SGS):** Integração às séries oficiais da Taxa Selic (432) e IPCA acumulado 12m (433) para contextualizar o juro real em Renda Fixa.
+- **Radar de Notícias da Carteira:** Manchetes filtradas exclusivamente pelos tickers possuídos, com triagem por IA leve.
+
+### Fluxo 8: Motor Quantitativo Cripto
+- **Paridade de Volatilidade Inversa:** Pesos ajustados inversamente à volatilidade histórica de 30–90 dias (Binance com fallback `yahoo-finance2`).
+- **Rebalanceamento por Bandas (`±5%`) com Reserva em Stablecoin (`USDC`):** Sinais de realização parcial para `USDC` quando o peso exceder `+5 p.p.` da meta e recompra em quedas.
+- **Termômetro do Bitcoin:** **Múltiplo de Mayer** (Preço / MM 200d via Binance/Yahoo), **Indicadores On-Chain (MVRV / NUPL via BGeometrics)** com cache e fallback gracioso, e **Crypto Fear & Greed Index** (`api.alternative.me/fng/`).
+
+## 6. Não Fazer Agora (Escopo v3+)
 - **Multiusuário / SaaS:** Não implementar criação de contas públicas, múltiplos perfis ou compartilhamento familiar.
 - **Transações Ativas:** Não implementar iniciação de Pix, pagamentos ou envio de ordens de compra/venda em corretoras (sistema estritamente de leitura).
 - **Aplicativo Nativo:** Não criar projetos paralelos em Flutter ou Swift nesta etapa; utilizar apenas Next.js responsivo com suporte a PWA.
 - **Leitura de Documentos / OCR:** Não implementar upload ou parsing de PDFs de notas de corretagem, faturas ou cupons fiscais.
 - **Apuração Fiscal:** Não implementar cálculo automático de DARF, imposto de renda ou integração com sistemas da Receita Federal.
-- **Mensageria Externa:** Não integrar bots de WhatsApp, Telegram ou envio de e-mails transacionais no MVP (alertas ficam centralizados no dashboard).
+- **Mensageria Externa:** Não integrar bots de WhatsApp, Telegram ou envio de e-mails transacionais nesta etapa (alertas ficam centralizados no dashboard).

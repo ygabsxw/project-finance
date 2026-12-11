@@ -63,3 +63,42 @@
   - Configurar workflow do GitHub Actions rodando a cada 6 horas usando exclusivamente `${{ secrets.CRON_SECRET }}` e `${{ secrets.APP_URL }}`.
 - [x] **4.5 Documentação Final:** Criar `.env.example` comentado (sem valores reais) e `README.md` detalhando onde gerar cada chave gratuita (Supabase, Meu Pluggy, Brapi, Binance Read-Only) e como configurar os Secrets no GitHub/Vercel.
 - [x] **4.6 Auditoria Final de Segurança & Build:** Executar `npm run build`, revisar `git status` e buscar padrões de segredos no código confirmando que `.env` não está rastreado, nenhum segredo está hardcoded e todas as Server Actions exigem sessão autorizada.
+
+---
+
+## v0.2 — Inteligência Artificial, Motores Quantitativos & Chat com a Carteira
+
+> **Pré-requisito de dependências:** Instalar `ai`, `@ai-sdk/google`, `@ai-sdk/groq` e `@ai-sdk/openai` (usado para o fallback OpenRouter). Manter `AGENTS.md` rigorosamente: 100% da matemática em TypeScript, dados anonimizados via `sanitizer.ts`, RLS ativo em novas tabelas e `requireAuthorizedUser()` em rotas e Server Actions.
+
+### Fase 5 (v0.2 — Etapa 1): Fundação de IA, Schema RLS & Indicadores Macro/On-Chain
+- [x] **5.1 Dependências & Env:** Instalar Vercel AI SDK (`ai`, `@ai-sdk/google`, `@ai-sdk/groq`, `@ai-sdk/openai`) e documentar `GROQ_API_KEY` e `OPENROUTER_API_KEY` em `.env.example`.
+- [x] **5.2 Prisma & RLS:** Adicionar `MonthlyInsight` e `MarketIndicatorCache` em `prisma/schema.prisma`, gerar migration SQL com `ENABLE ROW LEVEL SECURITY` + `REVOKE ALL FROM anon, authenticated` e aplicar no Supabase.
+- [x] **5.3 Sanitizador de Privacidade (`src/lib/ai/sanitizer.ts`):** Implementar filtro obrigatório que remove CPF, conta/agência, chaves Pix, e-mail e nomes de pessoas físicas antes de qualquer envio a provedores externos de IA.
+- [x] **5.4 Roteador Multi-Provedor (`src/lib/ai/provider.ts`):** Implementar cadeia de contingência em 3 níveis por tipo de tarefa (`gemini-4-hydrogen` / `gemini-3.8-flash` / `gemini-3.5-flash-lite` → Groq `openai/gpt-oss-120b` / `qwen/qwen3.8-27b` → OpenRouter `nvidia/nemotron-3-ultra-550b-a55b:free` → fallback puro TypeScript).
+- [x] **5.5 Conector Macro & On-Chain (`src/lib/integrations/macro-onchain.ts`):**
+  - BCB SGS: Selic Meta (`série 432`) e IPCA acumulado 12m (`série 433`).
+  - Cripto: Múltiplo de Mayer (200d via Binance com fallback `yahoo-finance2`), Fear & Greed (`api.alternative.me/fng/`) e MVRV/NUPL (BGeometrics com fallback gracioso), todos persistidos com TTL de 24h em `MarketIndicatorCache`.
+- [x] **Validação da Fase 5:** Validar `npx tsc --noEmit`, testar `sanitizer.ts` contra dados pessoais fictícios e testar `macro-onchain.ts` ao vivo.
+
+### Fase 6 (v0.2 — Etapa 2): Motores Quantitativos, Classificador IA & CFO Pessoal
+- [ ] **6.1 Motor Quantitativo (`src/lib/engines/quant.ts` & `advisor.ts`):**
+  - Volatilidade histórica (90–180d) e Índice de Sharpe da carteira via `yahoo-finance2`.
+  - Scoring fundamentalista (Fórmula Mágica `EV/EBIT + ROIC` e Qualidade/Dividendos) tolerante a campos parciais na API gratuita.
+  - Submódulo Cripto: Paridade de Volatilidade Inversa, bandas `±5%` com reserva em `USDC`, e cruzamento de Múltiplo de Mayer + MVRV + Fear & Greed.
+- [ ] **6.2 Classificador Inteligente em Lote (`src/lib/engines/classifier.ts`):** Adicionar fallback opcional por IA leve (`gemini-3.5-flash-lite` / `gemma-4-31b-it` com saída estruturada Zod) apenas para transações que ficaram em `"Outros"`/`"Transfer - PIX"` após as regras fixas.
+- [ ] **6.3 CFO Pessoal, Caçador de Vazamentos & Radar de Notícias (`src/lib/ai/insights.ts`):**
+  - Geração e cache em `MonthlyInsight` do fechamento mensal (*O que foi bem*, *Pontos de atenção*, *Plano de ação*).
+  - Auditoria semanal de gastos recorrentes (`isRecurring = true`, 90 dias) detectando aumentos silenciosos e duplicidades.
+  - Radar de notícias filtrado exclusivamente pelos tickers em carteira.
+- [ ] **6.4 Integração ao Cron & Ações:** Atualizar `/api/cron/sync` (respeitando TTL de 24h em `MarketIndicatorCache` para evitar timeout na Vercel) e criar Server Actions protegidas para gerar/atualizar o diagnóstico sob demanda.
+- [ ] **Validação da Fase 6:** Executar `npx tsc --noEmit` e validar os cálculos quantitativos + fallback determinístico sem chaves de IA.
+
+### Fase 7 (v0.2 — Etapa 3): Interface v0.2 & Chat com a Carteira
+- [ ] **7.1 Chat com a Carteira (`src/app/api/chat/route.ts` + painel lateral):**
+  - Implementar endpoint com Vercel AI SDK + Tools de leitura protegidas por `requireAuthorizedUser()` (`getSpendingByCategory`, `getPortfolioAllocation`, `searchTransactions`, `getMacroAndCryptoIndicators`).
+  - Adicionar drawer/painel lateral de Chat acessível pelo Dashboard.
+- [ ] **7.2 Cards de CFO & Vazamentos no Dashboard:** Exibir o diagnóstico `MonthlyInsight` (com botão *Gerar/Atualizar Análise*), alertas do Caçador de Vazamentos e resumo Macro (Selic + IPCA 12m).
+- [ ] **7.3 Painel Quantitativo em Investimentos & Análise Cripto:**
+  - Em `/investimentos`: exibir Volatilidade/Sharpe, Scoring Fundamentalista e Radar de Notícias da carteira.
+  - Em `/analise-cripto`: exibir Termômetro do Bitcoin (Múltiplo de Mayer + MVRV + Fear & Greed) e sinal de bandas `±5%` / `USDC`.
+- [ ] **7.4 Auditoria Final v0.2:** Rodar `npx tsc --noEmit`, `npm run build` e conferir `git status` garantindo zero segredos ou regressões.
