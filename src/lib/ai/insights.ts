@@ -1,0 +1,902 @@
+import {
+  AssetClass,
+  Prisma,
+  RecurrenceType,
+  TransactionType,
+} from "@prisma/client";
+import YahooFinance from "yahoo-finance2";
+import { z } from "zod";
+import { generateStructuredWithFallback } from "@/lib/ai/provider";
+import { sanitizeObjectForAi, sanitizeTextForAi } from "@/lib/ai/sanitizer";
+import { toNumber } from "@/lib/engines/classifier";
+import { getAllMarketIndicators } from "@/lib/integrations/macro-onchain";
+import { prisma } from "@/lib/prisma";
+
+const yahooFinance = new YahooFinance({
+  suppressNotices: ["yahooSurvey"],
+});
+
+const SIX_HOURS_MS = 6 * 60 * 60 * 1000;
+const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+const NEWS_CACHE_KEY = "NEWS:PORTFOLIO";
+export const SILENT_LEAKS_CACHE_KEY = "AUDIT:SILENT_LEAKS";
+
+const STABLECOIN_SYMBOLS = new Set(["USDC", "USDT", "FDUSD", "DAI", "BUSD"]);
+
+const monthKeySchema = z
+  .string()
+  .regex(/^\d{4}-(0[1-9]|1[0-2])$/, "monthKey deve estar no formato YYYY-MM.");
+
+const cfoReportSchema = z.object({
+  wentWell: z.string().min(10).max(900),
+  watchOut: z.string().min(10).max(900),
+  actionPlan: z.string().min(10).max(900),
+});
+
+const leakAuditAiSchema = z.object({
+  headline: z.string().min(10).max(240),
+  summary: z.string().min(10).max(800),
+});
+
+const newsSentimentSchema = z.object({
+  items: z.array(
+    z.object({
+      id: z.string(),
+      sentiment: z.enum(["POSITIVO", "NEUTRO", "ATENCAO"]),
+      note: z.string().max(160),
+    }),
+  ),
+});
+
+export interface MonthlyCfoMetrics {
+  monthKey: string;
+  incomeBrl: number;
+  expenseBrl: number;
+  netSavingsBrl: number;
+  savingsRatePct: number;
+  fixedExpenseBrl: number;
+  variableExpenseBrl: number;
+  avg3mExpenseBrl: number;
+  expenseDeltaVs3mPct: number | null;
+  transactionCount: number;
+  topCategories: Array<{ category: string; totalBrl: number; sharePct: number }>;
+  topMerchants: Array<{ merchant: string; totalBrl: number; count: number }>;
+  macro: {
+    selicAnnualPct: number | null;
+    ipca12mPct: number | null;
+  };
+}
+
+export interface MonthlyCfoInsightResult {
+  cached: boolean;
+  insight: {
+    id: string;
+    monthKey: string;
+    wentWell: string;
+    watchOut: string;
+    actionPlan: string;
+    modelUsed: string;
+    summaryJson: MonthlyCfoMetrics;
+    updatedAt: string;
+  };
+}
+
+export type SilentLeakKind =
+  | "PRICE_CREEP"
+  | "SMALL_FREQUENT_LEAK"
+  | "DUPLICATE_SUBSCRIPTION";
+
+export interface SilentLeakFinding {
+  id: string;
+  kind: SilentLeakKind;
+  title: string;
+  description: string;
+  estimatedAnnualImpactBrl: number;
+  merchant: string;
+  severity: "warning" | "info";
+}
+
+export interface SilentLeakAuditResult {
+  generatedAt: string;
+  windowDays: number;
+  analyzedTransactions: number;
+  totalEstimatedAnnualImpactBrl: number;
+  headline: string;
+  summary: string;
+  modelUsed: string;
+  findings: SilentLeakFinding[];
+}
+
+export type NewsSentiment = "POSITIVO" | "NEUTRO" | "ATENCAO";
+
+export interface PortfolioNewsItem {
+  id: string;
+  title: string;
+  publisher: string;
+  link: string;
+  publishedAt: string;
+  matchedSymbol: string;
+  sentiment: NewsSentiment;
+  note: string;
+}
+
+export interface PortfolioNewsRadarResult {
+  generatedAt: string;
+  cached: boolean;
+  modelUsed: string;
+  tickersSearched: string[];
+  items: PortfolioNewsItem[];
+}
+
+function formatBrl(value: number): string {
+  return value.toLocaleString("pt-BR", {
+    style: "currency",
+    currency: "BRL",
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
+
+export function getDefaultPreviousMonthKey(referenceDate = new Date()): string {
+  const prev = new Date(
+    Date.UTC(referenceDate.getUTCFullYear(), referenceDate.getUTCMonth() - 1, 1),
+  );
+  return `${prev.getUTCFullYear()}-${String(prev.getUTCMonth() + 1).padStart(2, "0")}`;
+}
+
+function parseMonthRange(monthKey: string): {
+  start: Date;
+  end: Date;
+  threeMonthsPriorStart: Date;
+} {
+  const validated = monthKeySchema.parse(monthKey);
+  const [yearStr, monthStr] = validated.split("-");
+  const year = Number(yearStr);
+  const monthIndex = Number(monthStr) - 1;
+
+  const start = new Date(Date.UTC(year, monthIndex, 1, 0, 0, 0, 0));
+  const end = new Date(Date.UTC(year, monthIndex + 1, 1, 0, 0, 0, 0));
+  const threeMonthsPriorStart = new Date(
+    Date.UTC(year, monthIndex - 3, 1, 0, 0, 0, 0),
+  );
+
+  return { start, end, threeMonthsPriorStart };
+}
+
+function normalizeMerchantKey(description: string): string {
+  return sanitizeTextForAi(description)
+    .toLowerCase()
+    .replace(/\d+/g, "")
+    .replace(/[^a-zà-ÿ\s]/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 48);
+}
+
+/**
+ * Pure deterministic fallback narrative for Monthly CFO Insights when AI is unavailable.
+ */
+export function buildDeterministicCfoNarrative(metrics: MonthlyCfoMetrics): {
+  wentWell: string;
+  watchOut: string;
+  actionPlan: string;
+} {
+  if (metrics.transactionCount === 0) {
+    return {
+      wentWell: `Sem movimentações registradas para ${metrics.monthKey}; estrutura patrimonial preservada.`,
+      watchOut:
+        "Não há lançamentos suficientes neste mês para comparar categorias ou tendência de gastos.",
+      actionPlan:
+        "Execute uma sincronização com o Open Finance ou registre lançamentos manuais antes de gerar o fechamento.",
+    };
+  }
+
+  const topCat = metrics.topCategories[0];
+  const savingsOk = metrics.savingsRatePct >= 20;
+
+  const wentWell = savingsOk
+    ? `Você fechou ${metrics.monthKey} com taxa de poupança de ${metrics.savingsRatePct.toFixed(1)}% (${formatBrl(metrics.netSavingsBrl)} poupados sobre ${formatBrl(metrics.incomeBrl)} de receita).`
+    : `Você consolidou ${metrics.transactionCount} transações em ${metrics.monthKey}, mantendo visibilidade clara entre gastos fixos (${formatBrl(metrics.fixedExpenseBrl)}) e variáveis (${formatBrl(metrics.variableExpenseBrl)}).`;
+
+  const deltaClause =
+    metrics.expenseDeltaVs3mPct !== null
+      ? metrics.expenseDeltaVs3mPct > 10
+        ? `As despesas totais (${formatBrl(metrics.expenseBrl)}) ficaram ${metrics.expenseDeltaVs3mPct.toFixed(1)}% acima da média dos últimos 3 meses (${formatBrl(metrics.avg3mExpenseBrl)}).`
+        : `As despesas totais ficaram em ${formatBrl(metrics.expenseBrl)} (${metrics.expenseDeltaVs3mPct >= 0 ? "+" : ""}${metrics.expenseDeltaVs3mPct.toFixed(1)}% vs média trimestral).`
+      : `As despesas totais somaram ${formatBrl(metrics.expenseBrl)}.`;
+
+  const topCatClause = topCat
+    ? ` A principal categoria foi ${topCat.category} (${formatBrl(topCat.totalBrl)}, ${topCat.sharePct.toFixed(1)}% dos gastos).`
+    : "";
+
+  const watchOut = `${deltaClause}${topCatClause}`;
+
+  const selicHint =
+    metrics.macro.selicAnnualPct !== null
+      ? ` Com Selic em ${metrics.macro.selicAnnualPct.toFixed(2)}% a.a., direcione sobras de caixa para liquidez diária ou classes abaixo da meta.`
+      : " Direcione qualquer excedente de conta corrente para classes abaixo da meta de alocação.";
+
+  const actionPlan = topCat
+    ? `Revise os maiores lançamentos em ${topCat.category} e defina um teto mensal 10% menor para elevar sua taxa de poupança.${selicHint}`
+    : `Mantenha o acompanhamento semanal dos gastos variáveis.${selicHint}`;
+
+  return { wentWell, watchOut, actionPlan };
+}
+
+/**
+ * Generates (or loads cached) Monthly CFO diagnosis for a given YYYY-MM month.
+ */
+export async function generateMonthlyCfoInsight(
+  options: { monthKey?: string; forceRefresh?: boolean } = {},
+): Promise<MonthlyCfoInsightResult> {
+  const monthKey = monthKeySchema.parse(
+    options.monthKey ?? getDefaultPreviousMonthKey(),
+  );
+
+  if (!options.forceRefresh) {
+    const existing = await prisma.monthlyInsight.findUnique({
+      where: { monthKey },
+    });
+    if (existing) {
+      return {
+        cached: true,
+        insight: {
+          id: existing.id,
+          monthKey: existing.monthKey,
+          wentWell: existing.wentWell,
+          watchOut: existing.watchOut,
+          actionPlan: existing.actionPlan,
+          modelUsed: existing.modelUsed,
+          summaryJson: existing.summaryJson as unknown as MonthlyCfoMetrics,
+          updatedAt: existing.updatedAt.toISOString(),
+        },
+      };
+    }
+  }
+
+  const { start, end, threeMonthsPriorStart } = parseMonthRange(monthKey);
+
+  const [transactions, indicators] = await Promise.all([
+    prisma.transaction.findMany({
+      where: {
+        isInternalTransfer: false,
+        date: {
+          gte: threeMonthsPriorStart,
+          lt: end,
+        },
+      },
+      orderBy: { date: "asc" },
+    }),
+    getAllMarketIndicators().catch(() => null),
+  ]);
+
+  let incomeBrl = 0;
+  let expenseBrl = 0;
+  let fixedExpenseBrl = 0;
+  let variableExpenseBrl = 0;
+  let transactionCount = 0;
+
+  const categoryTotals = new Map<string, number>();
+  const merchantTotals = new Map<string, { totalBrl: number; count: number }>();
+  const priorMonthTotals = new Map<string, number>();
+
+  for (const tx of transactions) {
+    const absAmount = Math.abs(toNumber(tx.amount));
+    if (tx.date >= start && tx.date < end) {
+      transactionCount += 1;
+      if (tx.type === TransactionType.INCOME) {
+        incomeBrl += absAmount;
+      } else {
+        expenseBrl += absAmount;
+        if (
+          tx.isRecurring ||
+          tx.recurrenceType === RecurrenceType.MONTHLY_FIXED ||
+          tx.recurrenceType === RecurrenceType.SUBSCRIPTION
+        ) {
+          fixedExpenseBrl += absAmount;
+        } else {
+          variableExpenseBrl += absAmount;
+        }
+
+        categoryTotals.set(
+          tx.category,
+          (categoryTotals.get(tx.category) ?? 0) + absAmount,
+        );
+
+        const cleanMerchant = sanitizeTextForAi(tx.description).trim() || "Compra";
+        const prevMerchant = merchantTotals.get(cleanMerchant) ?? {
+          totalBrl: 0,
+          count: 0,
+        };
+        merchantTotals.set(cleanMerchant, {
+          totalBrl: prevMerchant.totalBrl + absAmount,
+          count: prevMerchant.count + 1,
+        });
+      }
+    } else if (tx.type === TransactionType.EXPENSE) {
+      const mKey = `${tx.date.getUTCFullYear()}-${String(tx.date.getUTCMonth() + 1).padStart(2, "0")}`;
+      priorMonthTotals.set(mKey, (priorMonthTotals.get(mKey) ?? 0) + absAmount);
+    }
+  }
+
+  const avg3mExpenseBrl =
+    priorMonthTotals.size > 0
+      ? Array.from(priorMonthTotals.values()).reduce((s, v) => s + v, 0) /
+        priorMonthTotals.size
+      : 0;
+
+  const expenseDeltaVs3mPct =
+    avg3mExpenseBrl > 0
+      ? ((expenseBrl - avg3mExpenseBrl) / avg3mExpenseBrl) * 100
+      : null;
+
+  const netSavingsBrl = incomeBrl - expenseBrl;
+  const savingsRatePct =
+    incomeBrl > 0 ? (netSavingsBrl / incomeBrl) * 100 : 0;
+
+  const topCategories = Array.from(categoryTotals.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 6)
+    .map(([category, total]) => ({
+      category,
+      totalBrl: Number(total.toFixed(2)),
+      sharePct:
+        expenseBrl > 0 ? Number(((total / expenseBrl) * 100).toFixed(1)) : 0,
+    }));
+
+  const topMerchants = Array.from(merchantTotals.entries())
+    .sort((a, b) => b[1].totalBrl - a[1].totalBrl)
+    .slice(0, 5)
+    .map(([merchant, stats]) => ({
+      merchant,
+      totalBrl: Number(stats.totalBrl.toFixed(2)),
+      count: stats.count,
+    }));
+
+  const metrics: MonthlyCfoMetrics = sanitizeObjectForAi({
+    monthKey,
+    incomeBrl: Number(incomeBrl.toFixed(2)),
+    expenseBrl: Number(expenseBrl.toFixed(2)),
+    netSavingsBrl: Number(netSavingsBrl.toFixed(2)),
+    savingsRatePct: Number(savingsRatePct.toFixed(1)),
+    fixedExpenseBrl: Number(fixedExpenseBrl.toFixed(2)),
+    variableExpenseBrl: Number(variableExpenseBrl.toFixed(2)),
+    avg3mExpenseBrl: Number(avg3mExpenseBrl.toFixed(2)),
+    expenseDeltaVs3mPct:
+      expenseDeltaVs3mPct !== null
+        ? Number(expenseDeltaVs3mPct.toFixed(1))
+        : null,
+    transactionCount,
+    topCategories,
+    topMerchants,
+    macro: {
+      selicAnnualPct: indicators?.macro.available
+        ? indicators.macro.selicMetaPct
+        : null,
+      ipca12mPct: indicators?.macro.available
+        ? indicators.macro.ipca12mPct
+        : null,
+    },
+  });
+
+  const deterministic = buildDeterministicCfoNarrative(metrics);
+  let narrative = deterministic;
+  let modelUsed = "deterministic-ts";
+
+  if (transactionCount > 0) {
+    const aiResult = await generateStructuredWithFallback({
+      task: "CFO_REPORT",
+      schema: cfoReportSchema,
+      system: [
+        "Você é um CFO pessoal objetivo falando em português do Brasil.",
+        "Receberá um JSON compacto com métricas financeiras mensais já calculadas em TypeScript.",
+        "NÃO invente números. Cite apenas valores presentes no JSON.",
+        "Retorne exatamente 3 blocos práticos: wentWell (O que foi bem), watchOut (Pontos de atenção) e actionPlan (Plano de ação para o próximo mês).",
+      ].join(" "),
+      prompt: `Analise o fechamento do mês ${monthKey}:\n${JSON.stringify(metrics)}`,
+      maxOutputTokens: 900,
+    });
+
+    if (aiResult.ok) {
+      narrative = aiResult.data;
+      modelUsed = aiResult.modelUsed;
+    }
+  }
+
+  const saved = await prisma.monthlyInsight.upsert({
+    where: { monthKey },
+    update: {
+      summaryJson: metrics as unknown as Prisma.InputJsonValue,
+      wentWell: narrative.wentWell,
+      watchOut: narrative.watchOut,
+      actionPlan: narrative.actionPlan,
+      modelUsed,
+    },
+    create: {
+      monthKey,
+      summaryJson: metrics as unknown as Prisma.InputJsonValue,
+      wentWell: narrative.wentWell,
+      watchOut: narrative.watchOut,
+      actionPlan: narrative.actionPlan,
+      modelUsed,
+    },
+  });
+
+  return {
+    cached: false,
+    insight: {
+      id: saved.id,
+      monthKey: saved.monthKey,
+      wentWell: saved.wentWell,
+      watchOut: saved.watchOut,
+      actionPlan: saved.actionPlan,
+      modelUsed: saved.modelUsed,
+      summaryJson: metrics,
+      updatedAt: saved.updatedAt.toISOString(),
+    },
+  };
+}
+
+export interface LeakAuditInputTransaction {
+  id: string;
+  date: Date;
+  amount: number;
+  category: string;
+  description: string;
+  isRecurring: boolean;
+  recurrenceType: RecurrenceType;
+}
+
+/**
+ * Pure deterministic detector for silent leaks: subscription price creep,
+ * frequent small expenses, and multiple active subscriptions.
+ */
+export function detectSilentLeaks(
+  transactions: LeakAuditInputTransaction[],
+): SilentLeakFinding[] {
+  const findings: SilentLeakFinding[] = [];
+
+  const grouped = new Map<
+    string,
+    {
+      displayName: string;
+      category: string;
+      items: LeakAuditInputTransaction[];
+    }
+  >();
+
+  for (const tx of transactions) {
+    const key = normalizeMerchantKey(tx.description);
+    if (!key) {
+      continue;
+    }
+    const existing = grouped.get(key) ?? {
+      displayName: sanitizeTextForAi(tx.description).trim() || key,
+      category: tx.category,
+      items: [],
+    };
+    existing.items.push(tx);
+    grouped.set(key, existing);
+  }
+
+  const activeSubscriptionGroups: Array<{
+    displayName: string;
+    category: string;
+    latestAmount: number;
+  }> = [];
+
+  for (const [key, group] of grouped.entries()) {
+    const sorted = [...group.items].sort(
+      (a, b) => a.date.getTime() - b.date.getTime(),
+    );
+
+    const hasRecurring = sorted.some(
+      (item) =>
+        item.isRecurring ||
+        item.recurrenceType === RecurrenceType.SUBSCRIPTION ||
+        item.recurrenceType === RecurrenceType.MONTHLY_FIXED,
+    );
+
+    // 1. Price creep on recurring charges (> 3% increase between oldest and newest)
+    if (hasRecurring && sorted.length >= 2) {
+      const first = sorted[0];
+      const last = sorted[sorted.length - 1];
+      const firstAmt = Math.abs(first.amount);
+      const lastAmt = Math.abs(last.amount);
+      if (firstAmt > 0 && lastAmt > firstAmt) {
+        const pctIncrease = ((lastAmt - firstAmt) / firstAmt) * 100;
+        const diff = lastAmt - firstAmt;
+        if (pctIncrease > 3 && diff >= 1) {
+          findings.push({
+            id: `creep-${key}`,
+            kind: "PRICE_CREEP",
+            title: `Reajuste silencioso em ${group.displayName}`,
+            description: `Cobrança recorrente subiu ${pctIncrease.toFixed(1)}% (de ${formatBrl(firstAmt)} para ${formatBrl(lastAmt)}) nos últimos 90 dias.`,
+            estimatedAnnualImpactBrl: Number((diff * 12).toFixed(2)),
+            merchant: group.displayName,
+            severity: "warning",
+          });
+        }
+      }
+    }
+
+    if (
+      hasRecurring &&
+      (group.category === "Assinaturas" ||
+        sorted.some((item) => item.recurrenceType === RecurrenceType.SUBSCRIPTION))
+    ) {
+      activeSubscriptionGroups.push({
+        displayName: group.displayName,
+        category: group.category,
+        latestAmount: Math.abs(sorted[sorted.length - 1].amount),
+      });
+    }
+
+    // 2. Frequent small leaks (<= R$ 80 occurring >= 4x in 90 days)
+    const smallItems = sorted.filter((item) => Math.abs(item.amount) <= 80);
+    if (!hasRecurring && smallItems.length >= 4) {
+      const sum90d = smallItems.reduce(
+        (sum, item) => sum + Math.abs(item.amount),
+        0,
+      );
+      const annualized = sum90d * 4;
+      if (annualized >= 300) {
+        findings.push({
+          id: `small-leak-${key}`,
+          kind: "SMALL_FREQUENT_LEAK",
+          title: `Gasto formiguinha frequente: ${group.displayName}`,
+          description: `${smallItems.length} compras pequenas nos últimos 90 dias totalizaram ${formatBrl(sum90d)} (projeção de ${formatBrl(annualized)}/ano).`,
+          estimatedAnnualImpactBrl: Number(annualized.toFixed(2)),
+          merchant: group.displayName,
+          severity: annualized >= 1200 ? "warning" : "info",
+        });
+      }
+    }
+  }
+
+  // 3. Duplicate / stacked subscriptions notice when 3+ recurring subscriptions exist
+  if (activeSubscriptionGroups.length >= 3) {
+    const monthlySum = activeSubscriptionGroups.reduce(
+      (sum, sub) => sum + sub.latestAmount,
+      0,
+    );
+    const names = activeSubscriptionGroups
+      .slice(0, 4)
+      .map((sub) => sub.displayName)
+      .join(", ");
+
+    findings.push({
+      id: "stacked-subscriptions",
+      kind: "DUPLICATE_SUBSCRIPTION",
+      title: `${activeSubscriptionGroups.length} assinaturas ativas detectadas`,
+      description: `Assinaturas recorrentes (${names}) somam cerca de ${formatBrl(monthlySum)}/mês. Avalie possíveis sobreposições.`,
+      estimatedAnnualImpactBrl: Number((monthlySum * 12).toFixed(2)),
+      merchant: "Assinaturas",
+      severity: "info",
+    });
+  }
+
+  findings.sort(
+    (a, b) => b.estimatedAnnualImpactBrl - a.estimatedAnnualImpactBrl,
+  );
+  return findings.slice(0, 8);
+}
+
+/**
+ * Runs a 90-day audit over expenses to uncover price creep, frequent small leaks,
+ * and stacked subscriptions, enriched by AI summary when configured, and caches it 7 days.
+ */
+export async function runSilentLeakAudit(): Promise<SilentLeakAuditResult> {
+  const windowDays = 90;
+  const cutoff = new Date(Date.now() - windowDays * 24 * 60 * 60 * 1000);
+
+  const rawTx = await prisma.transaction.findMany({
+    where: {
+      isInternalTransfer: false,
+      type: TransactionType.EXPENSE,
+      date: { gte: cutoff },
+    },
+    orderBy: { date: "asc" },
+  });
+
+  const normalizedTx: LeakAuditInputTransaction[] = rawTx.map((tx) => ({
+    id: tx.id,
+    date: tx.date,
+    amount: toNumber(tx.amount),
+    category: tx.category,
+    description: tx.description,
+    isRecurring: tx.isRecurring,
+    recurrenceType: tx.recurrenceType,
+  }));
+
+  const findings = detectSilentLeaks(normalizedTx);
+  const totalEstimatedAnnualImpactBrl = Number(
+    findings
+      .reduce((sum, item) => sum + item.estimatedAnnualImpactBrl, 0)
+      .toFixed(2),
+  );
+
+  let headline =
+    findings.length > 0
+      ? `${findings.length} vazamento(s) potencial(is) mapeados nos últimos 90 dias`
+      : "Nenhum vazamento silencioso relevante detectado nos últimos 90 dias";
+
+  let summary =
+    findings.length > 0
+      ? `Impacto anual estimado de ${formatBrl(totalEstimatedAnnualImpactBrl)}. Priorize revisar ${findings[0].title.toLowerCase()}.`
+      : `Foram analisadas ${normalizedTx.length} despesas dos últimos 90 dias sem aumentos bruscos de assinaturas ou microgastos excessivos.`;
+
+  let modelUsed = "deterministic-ts";
+
+  if (findings.length > 0) {
+    const sanitizedPayload = sanitizeObjectForAi({
+      totalEstimatedAnnualImpactBrl,
+      findings,
+    });
+
+    const aiResult = await generateStructuredWithFallback({
+      task: "CFO_REPORT",
+      schema: leakAuditAiSchema,
+      system: [
+        "Você é um auditor financeiro pessoal brasileiro.",
+        "Receberá achados já calculados sobre assinaturas com reajuste e gastos frequentes pequenos.",
+        "Gere um título curto (headline) e um parágrafo de síntese prática (summary) em português citando apenas os números fornecidos.",
+      ].join(" "),
+      prompt: JSON.stringify(sanitizedPayload),
+      maxOutputTokens: 400,
+    });
+
+    if (aiResult.ok) {
+      headline = aiResult.data.headline;
+      summary = aiResult.data.summary;
+      modelUsed = aiResult.modelUsed;
+    }
+  }
+
+  const result: SilentLeakAuditResult = {
+    generatedAt: new Date().toISOString(),
+    windowDays,
+    analyzedTransactions: normalizedTx.length,
+    totalEstimatedAnnualImpactBrl,
+    headline,
+    summary,
+    modelUsed,
+    findings,
+  };
+
+  await prisma.marketIndicatorCache.upsert({
+    where: { key: SILENT_LEAKS_CACHE_KEY },
+    update: {
+      payloadJson: result as unknown as Prisma.InputJsonValue,
+      expiresAt: new Date(Date.now() + SEVEN_DAYS_MS),
+    },
+    create: {
+      key: SILENT_LEAKS_CACHE_KEY,
+      payloadJson: result as unknown as Prisma.InputJsonValue,
+      expiresAt: new Date(Date.now() + SEVEN_DAYS_MS),
+    },
+  });
+
+  return result;
+}
+
+function classifyHeadlineDeterministic(title: string): {
+  sentiment: NewsSentiment;
+  note: string;
+} {
+  const lower = title.toLowerCase();
+  if (
+    /(queda|cai|prejuízo|risco|downgrade|investig|processo|corte|despenca|loss|drop|lawsuit|downgrade)/.test(
+      lower,
+    )
+  ) {
+    return {
+      sentiment: "ATENCAO",
+      note: "Manchete menciona possível pressão negativa ou fator de risco.",
+    };
+  }
+  if (
+    /(alta|sobe|lucro|dividendo|provento|recorde|aprova|crescimento|surge|rally|beat|dividend)/.test(
+      lower,
+    )
+  ) {
+    return {
+      sentiment: "POSITIVO",
+      note: "Manchete aponta sinal construtivo ou distribuição de resultado.",
+    };
+  }
+  return {
+    sentiment: "NEUTRO",
+    note: "Acompanhamento informativo sobre o ativo.",
+  };
+}
+
+function toNewsYahooSymbol(symbol: string, assetClass: AssetClass): string | null {
+  const clean = symbol.trim().toUpperCase();
+  if (!clean) return null;
+  if (assetClass === AssetClass.BR_STOCK || assetClass === AssetClass.FII) {
+    return clean.endsWith(".SA") ? clean : `${clean}.SA`;
+  }
+  if (assetClass === AssetClass.CRYPTO) {
+    if (STABLECOIN_SYMBOLS.has(clean)) return null;
+    return clean.endsWith("-USD") ? clean : `${clean}-USD`;
+  }
+  if (assetClass === AssetClass.US_STOCK) {
+    return clean;
+  }
+  return null;
+}
+
+/**
+ * Fetches headlines filtered exclusively by tickers present in the user's portfolio,
+ * caches results for 6 hours in MarketIndicatorCache, and tags sentiment.
+ */
+export async function fetchPortfolioNewsRadar(
+  options: { forceRefresh?: boolean } = {},
+): Promise<PortfolioNewsRadarResult> {
+  if (!options.forceRefresh) {
+    const cached = await prisma.marketIndicatorCache.findUnique({
+      where: { key: NEWS_CACHE_KEY },
+    });
+    if (cached && cached.expiresAt.getTime() > Date.now()) {
+      const payload = cached.payloadJson as unknown as PortfolioNewsRadarResult;
+      return {
+        ...payload,
+        cached: true,
+      };
+    }
+  }
+
+  const assets = await prisma.asset.findMany({
+    where: {
+      assetClass: {
+        in: [
+          AssetClass.BR_STOCK,
+          AssetClass.FII,
+          AssetClass.US_STOCK,
+          AssetClass.CRYPTO,
+        ],
+      },
+    },
+    orderBy: { symbol: "asc" },
+  });
+
+  const rankedTickers = assets
+    .map((asset) => ({
+      symbol: asset.symbol.toUpperCase(),
+      yahooSymbol: toNewsYahooSymbol(asset.symbol, asset.assetClass),
+      positionValue: Math.abs(
+        toNumber(asset.quantity) * toNumber(asset.currentPrice),
+      ),
+    }))
+    .filter(
+      (item): item is { symbol: string; yahooSymbol: string; positionValue: number } =>
+        item.yahooSymbol !== null && item.positionValue > 0,
+    )
+    .sort((a, b) => b.positionValue - a.positionValue);
+
+  const uniqueQueries: Array<{ symbol: string; yahooSymbol: string }> = [];
+  const seenSymbols = new Set<string>();
+  for (const candidate of rankedTickers) {
+    if (!seenSymbols.has(candidate.yahooSymbol)) {
+      seenSymbols.add(candidate.yahooSymbol);
+      uniqueQueries.push({
+        symbol: candidate.symbol,
+        yahooSymbol: candidate.yahooSymbol,
+      });
+    }
+    if (uniqueQueries.length >= 8) break;
+  }
+
+  if (uniqueQueries.length === 0) {
+    return {
+      generatedAt: new Date().toISOString(),
+      cached: false,
+      modelUsed: "none",
+      tickersSearched: [],
+      items: [],
+    };
+  }
+
+  const searchResults = await Promise.allSettled(
+    uniqueQueries.map(async (query) => {
+      const res = await yahooFinance.search(query.yahooSymbol, {
+        quotesCount: 0,
+        newsCount: 3,
+      });
+      return {
+        matchedSymbol: query.symbol,
+        news: res.news ?? [],
+      };
+    }),
+  );
+
+  const dedupedByLink = new Map<string, PortfolioNewsItem>();
+
+  for (const res of searchResults) {
+    if (res.status !== "fulfilled") continue;
+    for (const article of res.value.news) {
+      if (!article.link || !article.title) continue;
+      if (dedupedByLink.has(article.link)) continue;
+
+      const deterministic = classifyHeadlineDeterministic(article.title);
+      const publishedAt =
+        article.providerPublishTime instanceof Date
+          ? article.providerPublishTime.toISOString()
+          : new Date().toISOString();
+
+      dedupedByLink.set(article.link, {
+        id: article.uuid || article.link,
+        title: article.title,
+        publisher: article.publisher || "Yahoo Finance",
+        link: article.link,
+        publishedAt,
+        matchedSymbol: res.value.matchedSymbol,
+        sentiment: deterministic.sentiment,
+        note: deterministic.note,
+      });
+    }
+  }
+
+  const items = Array.from(dedupedByLink.values())
+    .sort((a, b) => b.publishedAt.localeCompare(a.publishedAt))
+    .slice(0, 10);
+
+  let modelUsed = "deterministic-ts";
+
+  if (items.length > 0) {
+    const compactBatch = sanitizeObjectForAi(
+      items.map((item) => ({
+        id: item.id,
+        symbol: item.matchedSymbol,
+        title: item.title,
+      })),
+    );
+
+    const aiResult = await generateStructuredWithFallback({
+      task: "BATCH_CLASSIFY",
+      schema: newsSentimentSchema,
+      system: [
+        "Você analisa manchetes financeiras em inglês ou português para os ativos de uma carteira.",
+        "Classifique cada manchete em POSITIVO, NEUTRO ou ATENCAO e escreva uma nota curta em português (máx. 120 caracteres).",
+      ].join(" "),
+      prompt: JSON.stringify(compactBatch),
+      maxOutputTokens: 700,
+    });
+
+    if (aiResult.ok) {
+      modelUsed = aiResult.modelUsed;
+      const byId = new Map(aiResult.data.items.map((entry) => [entry.id, entry]));
+      for (const item of items) {
+        const enriched = byId.get(item.id);
+        if (enriched) {
+          item.sentiment = enriched.sentiment;
+          item.note = enriched.note;
+        }
+      }
+    }
+  }
+
+  const payload: PortfolioNewsRadarResult = {
+    generatedAt: new Date().toISOString(),
+    cached: false,
+    modelUsed,
+    tickersSearched: uniqueQueries.map((q) => q.symbol),
+    items,
+  };
+
+  await prisma.marketIndicatorCache.upsert({
+    where: { key: NEWS_CACHE_KEY },
+    update: {
+      payloadJson: payload as unknown as Prisma.InputJsonValue,
+      expiresAt: new Date(Date.now() + SIX_HOURS_MS),
+    },
+    create: {
+      key: NEWS_CACHE_KEY,
+      payloadJson: payload as unknown as Prisma.InputJsonValue,
+      expiresAt: new Date(Date.now() + SIX_HOURS_MS),
+    },
+  });
+
+  return payload;
+}

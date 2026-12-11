@@ -1,4 +1,7 @@
 import { RecurrenceType, TransactionType } from "@prisma/client";
+import { z } from "zod";
+import { generateStructuredWithFallback } from "@/lib/ai/provider";
+import { sanitizeTransactionForAi } from "@/lib/ai/sanitizer";
 import { prisma } from "@/lib/prisma";
 
 export type NumericLike = number | string | { toString(): string };
@@ -404,5 +407,160 @@ export async function reprocessTransactionsWithRules(
   return {
     processed: transactions.length,
     updated,
+  };
+}
+
+export interface AiBatchClassifyResult {
+  skipped: boolean;
+  reason?: string;
+  candidates: number;
+  updated: number;
+  modelUsed?: string;
+}
+
+const ALLOWED_AI_CATEGORIES = [
+  "Alimentação",
+  "Delivery",
+  "Mercado",
+  "Transporte",
+  "Moradia",
+  "Saúde",
+  "Educação",
+  "Lazer",
+  "Assinaturas",
+  "Compras",
+  "Viagem",
+  "Investimentos",
+  "Salário",
+  "Transferência",
+  "Outros",
+] as const;
+
+const aiClassificationBatchSchema = z.object({
+  items: z.array(
+    z.object({
+      id: z.string(),
+      category: z.enum(ALLOWED_AI_CATEGORIES),
+      explanation: z.string().min(3).max(160),
+      confidence: z.number().min(0).max(1),
+    }),
+  ),
+});
+
+/**
+ * Classifies transactions left in generic categories ("Outros", "Transfer - PIX", etc.)
+ * after fixed rules run, sending only sanitized fields to the lightweight AI tier.
+ */
+export async function classifyUnknownTransactionsWithAi(
+  options: { limit?: number } = {},
+): Promise<AiBatchClassifyResult> {
+  const limit = Math.min(Math.max(options.limit ?? 15, 1), 30);
+
+  const candidates = await prisma.transaction.findMany({
+    where: {
+      isInternalTransfer: false,
+      ruleId: null,
+      category: {
+        in: [
+          "Outros",
+          "Transfer - PIX",
+          "Transfer - TED",
+          "Uncategorized",
+          "Sem Categoria",
+        ],
+      },
+      NOT: {
+        explanation: {
+          startsWith: "[IA]",
+        },
+      },
+    },
+    include: {
+      account: {
+        select: {
+          institution: true,
+        },
+      },
+    },
+    orderBy: { date: "desc" },
+    take: limit,
+  });
+
+  if (candidates.length === 0) {
+    return {
+      skipped: false,
+      candidates: 0,
+      updated: 0,
+    };
+  }
+
+  const sanitizedBatch = candidates.map((tx) => ({
+    id: tx.id,
+    ...sanitizeTransactionForAi({
+      date: tx.date,
+      amount: toNumber(tx.amount),
+      type: tx.type,
+      category: tx.category,
+      description: tx.description || tx.rawDescription,
+      institution: tx.account.institution,
+      isRecurring: tx.isRecurring,
+      recurrenceType: tx.recurrenceType,
+    }),
+  }));
+
+  const aiResult = await generateStructuredWithFallback({
+    task: "BATCH_CLASSIFY",
+    schema: aiClassificationBatchSchema,
+    system: [
+      "Você é um classificador financeiro pessoal brasileiro.",
+      "Receberá um lote JSON de transações bancárias já anonimizadas.",
+      "Para cada item, escolha a melhor categoria dentro da lista permitida, escreva uma explicação curta em português (ex.: 'Possível gasto com delivery ou alimentação') e informe confidence de 0 a 1.",
+      "Se não houver pista suficiente (ex.: transferência genérica sem estabelecimento identificável), mantenha 'Outros' com confidence abaixo de 0.6.",
+    ].join(" "),
+    prompt: `Classifique estas transações:\n${JSON.stringify(sanitizedBatch)}`,
+    maxOutputTokens: 1200,
+  });
+
+  if (!aiResult.ok) {
+    return {
+      skipped: true,
+      reason: aiResult.reason,
+      candidates: candidates.length,
+      updated: 0,
+    };
+  }
+
+  const candidateById = new Map(candidates.map((tx) => [tx.id, tx]));
+  let updated = 0;
+
+  for (const item of aiResult.data.items) {
+    const candidate = candidateById.get(item.id);
+    if (!candidate) {
+      continue;
+    }
+
+    if (
+      item.confidence < 0.65 ||
+      item.category === "Outros" ||
+      item.category === candidate.category
+    ) {
+      continue;
+    }
+
+    await prisma.transaction.update({
+      where: { id: candidate.id },
+      data: {
+        category: item.category,
+        explanation: `[IA] ${item.explanation}`,
+      },
+    });
+    updated += 1;
+  }
+
+  return {
+    skipped: false,
+    candidates: candidates.length,
+    updated,
+    modelUsed: aiResult.modelUsed,
   };
 }

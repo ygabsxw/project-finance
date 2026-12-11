@@ -1,11 +1,14 @@
 import { AccountType, AssetClass, TransactionType } from "@prisma/client";
 import { toNumber, type NumericLike } from "@/lib/engines/classifier";
+import type { AllMarketIndicators } from "@/lib/integrations/macro-onchain";
 
 export type RecommendationType =
   | "REBALANCE"
   | "EMERGENCY_FUND"
   | "IDLE_CASH"
-  | "BUDGET_ALERT";
+  | "BUDGET_ALERT"
+  | "MACRO_REAL_RATE"
+  | "CRYPTO_CYCLE";
 
 export type RecommendationSeverity = "critical" | "warning" | "info" | "success";
 
@@ -67,6 +70,7 @@ export interface AdvisorInput {
   transactions: AdvisorTransactionInput[];
   usdBrlRate: number;
   referenceDate?: Date;
+  indicators?: AllMarketIndicators | null;
 }
 
 export interface AllocationBreakdownItem {
@@ -387,6 +391,82 @@ export function generateRecommendations(input: AdvisorInput): AdvisorOutput {
         description: `Você já utilizou ${usagePct.toFixed(0)}% (${formatBrl(spent)}) do limite mensal de ${formatBrl(monthlyLimit)}.`,
         actionLabel: "Ver transações",
         actionHref: "/transacoes",
+      });
+    }
+  }
+
+  // 5. Macro real rate context (Selic vs IPCA 12m)
+  const macro = input.indicators?.macro;
+  if (macro?.available && Number.isFinite(macro.realInterestRatePct)) {
+    const selicLabel = `${macro.selicMetaPct.toFixed(2)}%`;
+    const ipcaLabel = `${macro.ipca12mPct.toFixed(2)}%`;
+
+    if (macro.realInterestRatePct >= 5) {
+      recommendations.push({
+        id: "macro-real-rate-high",
+        type: "MACRO_REAL_RATE",
+        severity: "info",
+        title: `Juro real elevado no Brasil (${macro.realInterestRatePct.toFixed(2)}% a.a.)`,
+        description: `Com Selic em ${selicLabel} e IPCA 12m em ${ipcaLabel}, títulos Pós-Fixados e IPCA+ oferecem retorno real atrativo para caixa e Renda Fixa.`,
+        actionLabel: "Ver Renda Fixa",
+        actionHref: "/investimentos",
+      });
+    } else if (macro.realInterestRatePct < 2.5) {
+      recommendations.push({
+        id: "macro-real-rate-low",
+        type: "MACRO_REAL_RATE",
+        severity: "warning",
+        title: `Juro real comprimido (${macro.realInterestRatePct.toFixed(2)}% a.a.)`,
+        description: `Selic (${selicLabel}) próxima ao IPCA (${ipcaLabel}) reduz o ganho real de liquidez parada; avalie diversificação gradual em ativos reais e exterior.`,
+        actionLabel: "Analisar carteira",
+        actionHref: "/investimentos",
+      });
+    }
+  }
+
+  // 6. Bitcoin / Crypto cycle signal (Mayer Multiple + On-chain + Fear & Greed)
+  const mayer = input.indicators?.mayer;
+  const fg = input.indicators?.fearAndGreed;
+  const onChain = input.indicators?.onChain;
+  if (mayer?.available && mayer.mayerMultiple !== null) {
+    const fgNote =
+      fg?.available && fg.value !== null
+        ? ` Fear & Greed em ${fg.value}/100 (${fg.classification ?? "Neutro"}).`
+        : "";
+    const mvrvNote =
+      onChain?.available && onChain.mvrv !== null
+        ? ` MVRV on-chain em ${onChain.mvrv.toFixed(2)}.`
+        : "";
+
+    if (mayer.mayerMultiple < 0.8) {
+      recommendations.push({
+        id: "crypto-cycle-discount",
+        type: "CRYPTO_CYCLE",
+        severity: "success",
+        title: `Bitcoin em zona histórica de desconto (Mayer ${mayer.mayerMultiple.toFixed(2)})`,
+        description: `BTC negocia abaixo de 0,8x a média de 200 dias.${fgNote}${mvrvNote} Cenário favorável para acelerar DCA com reserva em USDC.`,
+        actionLabel: "Abrir Análise Cripto",
+        actionHref: "/analise-cripto",
+      });
+    } else if (mayer.mayerMultiple > 2.4) {
+      recommendations.push({
+        id: "crypto-cycle-euphoria",
+        type: "CRYPTO_CYCLE",
+        severity: "warning",
+        title: `Sinal de euforia no Bitcoin (Mayer ${mayer.mayerMultiple.toFixed(2)})`,
+        description: `BTC acima de 2,4x a média de 200 dias.${fgNote}${mvrvNote} Considere respeitar as bandas de ±5% e realizar lucros parciais para USDC.`,
+        actionLabel: "Revisar bandas cripto",
+        actionHref: "/analise-cripto",
+      });
+    } else if (fg?.available && fg.value !== null && fg.value <= 25) {
+      recommendations.push({
+        id: "crypto-cycle-extreme-fear",
+        type: "CRYPTO_CYCLE",
+        severity: "info",
+        title: `Medo Extremo no mercado cripto (${fg.value}/100)`,
+        description: `Múltiplo de Mayer em ${mayer.mayerMultiple.toFixed(2)}.${mvrvNote} Sentimento de pânico favorece aportes disciplinados se cripto estiver abaixo da meta.`,
+        actionLabel: "Ver indicadores cripto",
+        actionHref: "/analise-cripto",
       });
     }
   }

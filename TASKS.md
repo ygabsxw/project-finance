@@ -81,17 +81,17 @@
 - [x] **Validação da Fase 5:** Validar `npx tsc --noEmit`, testar `sanitizer.ts` contra dados pessoais fictícios e testar `macro-onchain.ts` ao vivo.
 
 ### Fase 6 (v0.2 — Etapa 2): Motores Quantitativos, Classificador IA & CFO Pessoal
-- [ ] **6.1 Motor Quantitativo (`src/lib/engines/quant.ts` & `advisor.ts`):**
+- [x] **6.1 Motor Quantitativo (`src/lib/engines/quant.ts` & `advisor.ts`):**
   - Volatilidade histórica (90–180d) e Índice de Sharpe da carteira via `yahoo-finance2`.
   - Scoring fundamentalista (Fórmula Mágica `EV/EBIT + ROIC` e Qualidade/Dividendos) tolerante a campos parciais na API gratuita.
   - Submódulo Cripto: Paridade de Volatilidade Inversa, bandas `±5%` com reserva em `USDC`, e cruzamento de Múltiplo de Mayer + MVRV + Fear & Greed.
-- [ ] **6.2 Classificador Inteligente em Lote (`src/lib/engines/classifier.ts`):** Adicionar fallback opcional por IA leve (`gemini-3.5-flash-lite` / `gemma-4-31b-it` com saída estruturada Zod) apenas para transações que ficaram em `"Outros"`/`"Transfer - PIX"` após as regras fixas.
-- [ ] **6.3 CFO Pessoal, Caçador de Vazamentos & Radar de Notícias (`src/lib/ai/insights.ts`):**
+- [x] **6.2 Classificador Inteligente em Lote (`src/lib/engines/classifier.ts`):** Adicionar fallback opcional por IA leve (`gemini-3.5-flash-lite` / `gemma-4-31b-it` com saída estruturada Zod) apenas para transações que ficaram em `"Outros"`/`"Transfer - PIX"` após as regras fixas.
+- [x] **6.3 CFO Pessoal, Caçador de Vazamentos & Radar de Notícias (`src/lib/ai/insights.ts`):**
   - Geração e cache em `MonthlyInsight` do fechamento mensal (*O que foi bem*, *Pontos de atenção*, *Plano de ação*).
   - Auditoria semanal de gastos recorrentes (`isRecurring = true`, 90 dias) detectando aumentos silenciosos e duplicidades.
   - Radar de notícias filtrado exclusivamente pelos tickers em carteira.
-- [ ] **6.4 Integração ao Cron & Ações:** Atualizar `/api/cron/sync` (respeitando TTL de 24h em `MarketIndicatorCache` para evitar timeout na Vercel) e criar Server Actions protegidas para gerar/atualizar o diagnóstico sob demanda.
-- [ ] **Validação da Fase 6:** Executar `npx tsc --noEmit` e validar os cálculos quantitativos + fallback determinístico sem chaves de IA.
+- [x] **6.4 Integração ao Cron & Ações:** Atualizar `/api/cron/sync` (respeitando TTL de 24h em `MarketIndicatorCache` para evitar timeout na Vercel) e criar Server Actions protegidas para gerar/atualizar o diagnóstico sob demanda.
+- [x] **Validação da Fase 6:** Executar `npx tsc --noEmit` e validar os cálculos quantitativos + fallback determinístico sem chaves de IA.
 
 ### Fase 7 (v0.2 — Etapa 3): Interface v0.2 & Chat com a Carteira
 - [ ] **7.1 Chat com a Carteira (`src/app/api/chat/route.ts` + painel lateral):**
