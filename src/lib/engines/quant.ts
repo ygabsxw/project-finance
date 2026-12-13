@@ -1140,6 +1140,32 @@ async function fetchBrapiFundamentalsFallback(symbol: string): Promise<{
   }
 }
 
+function isEtfAsset(
+  assetClass: AssetClass,
+  quoteType?: {
+    quoteType?: string | null;
+    shortName?: string | null;
+    longName?: string | null;
+  } | null,
+): boolean {
+  if (quoteType?.quoteType === "ETF") {
+    return true;
+  }
+  if (assetClass === AssetClass.FII) {
+    return false;
+  }
+  if (quoteType?.quoteType === "MUTUALFUND") {
+    return true;
+  }
+  const combinedName = `${quoteType?.shortName ?? ""} ${quoteType?.longName ?? ""}`
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+  return /\b(fundo de indice|etf|it now|ishares|vanguard|spdr|invesco)\b/.test(
+    combinedName,
+  );
+}
+
 export async function fetchAssetFundamentals(
   symbol: string,
   yahooSymbol: string,
@@ -1162,7 +1188,7 @@ export async function fetchAssetFundamentals(
     const stats = summary.defaultKeyStatistics;
     const fin = summary.financialData;
     const detail = summary.summaryDetail;
-    const isEtf = summary.quoteType?.quoteType === "ETF";
+    const isEtf = isEtfAsset(assetClass, summary.quoteType);
 
     let dividendYield =
       finiteOrNull(detail?.dividendYield) ??
