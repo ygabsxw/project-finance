@@ -237,7 +237,19 @@ export function CryptoThermometerPanel({
                 </TableHeader>
                 <TableBody>
                   {cryptoQuant.allocations.map((row) => {
-                    const action = BAND_ACTION_META[row.bandAction];
+                    const action = row.isStablecoin
+                      ? row.bandAction === "REDUCE_TO_USDC"
+                        ? {
+                            label: "Aumentar Reserva",
+                            variant: "outline" as const,
+                          }
+                        : row.bandAction === "ACCUMULATE_FROM_USDC"
+                          ? {
+                              label: "Usar p/ Aportes",
+                              variant: "default" as const,
+                            }
+                          : BAND_ACTION_META.HOLD
+                      : BAND_ACTION_META[row.bandAction];
                     return (
                       <TableRow key={row.symbol}>
                         <TableCell className="font-semibold">
