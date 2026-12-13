@@ -709,9 +709,84 @@ export function ExpensesView({
 
   function renderTransactionsTable(rows: CashflowExpenseItem[]) {
     return (
-      <Card>
+      <Card className="min-w-0 overflow-hidden">
         <CardContent className="p-0">
-          <div className="overflow-x-auto">
+          {/* Mobile Native Cards */}
+          <div className="divide-y md:hidden">
+            {rows.length > 0 ? (
+              rows.map((tx) => {
+                const isIncome = tx.type === TransactionType.INCOME;
+                const fixed = !isIncome && isFixedExpense(tx.recurrenceType);
+                const method = detectPaymentMethod(
+                  tx.rawDescription,
+                  tx.description,
+                  tx.accountType,
+                );
+                return (
+                  <div key={`m-${tx.id}`} className="space-y-1.5 p-3.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-sm font-medium">
+                          {tx.description}
+                        </div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                          <span>{formatDateBr(tx.dateIso)}</span>
+                          <span>•</span>
+                          <span className="truncate">
+                            {tx.institution} · {tx.accountName}
+                          </span>
+                        </div>
+                      </div>
+                      <div
+                        className={cn(
+                          "shrink-0 whitespace-nowrap text-right text-sm font-semibold",
+                          isIncome ? "text-emerald-600" : "text-rose-600",
+                        )}
+                      >
+                        {isIncome ? "+" : "-"}
+                        {formatMoney(tx.amountBrl)}
+                      </div>
+                    </div>
+
+                    {tx.explanation ? (
+                      <p className="line-clamp-2 text-xs text-muted-foreground">
+                        {tx.explanation}
+                      </p>
+                    ) : null}
+
+                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                      <Badge variant="outline" className="text-[10px]">
+                        {tx.category}
+                      </Badge>
+                      <Badge variant="outline" className="text-[10px]">
+                        {method.label}
+                      </Badge>
+                      {isIncome ? (
+                        <Badge className="bg-emerald-600/15 text-[10px] text-emerald-700 hover:bg-emerald-600/20 dark:text-emerald-400">
+                          Entrada
+                        </Badge>
+                      ) : (
+                        <Badge
+                          variant={fixed ? "secondary" : "outline"}
+                          className="text-[10px]"
+                        >
+                          {fixed
+                            ? RECURRENCE_LABELS[tx.recurrenceType]
+                            : "Variável"}
+                        </Badge>
+                      )}
+                    </div>
+                  </div>
+                );
+              })
+            ) : (
+              <div className="py-8 text-center text-xs text-muted-foreground">
+                Nenhuma movimentação encontrada neste recorte.
+              </div>
+            )}
+          </div>
+
+          <div className="hidden overflow-x-auto md:block">
             <Table>
               <TableHeader>
                 <TableRow>
@@ -876,16 +951,28 @@ export function ExpensesView({
                   setOwnershipPreset(v as OwnershipPreset);
                   setSelectedAccountIds([]);
                 }}
+                className="w-full sm:w-auto"
               >
-                <TabsList className="h-auto flex-wrap">
-                  <TabsTrigger value="ALL">Tudo</TabsTrigger>
-                  <TabsTrigger value={AccountOwnership.PERSONAL}>
+                <TabsList className="grid h-auto w-full grid-cols-2 gap-1 sm:inline-flex sm:w-fit">
+                  <TabsTrigger value="ALL" className="text-xs sm:text-sm">
+                    Tudo
+                  </TabsTrigger>
+                  <TabsTrigger
+                    value={AccountOwnership.PERSONAL}
+                    className="text-xs sm:text-sm"
+                  >
                     Meu Dinheiro
                   </TabsTrigger>
-                  <TabsTrigger value={AccountOwnership.BENEFIT}>
+                  <TabsTrigger
+                    value={AccountOwnership.BENEFIT}
+                    className="text-xs sm:text-sm"
+                  >
                     Benefícios (VR/VA)
                   </TabsTrigger>
-                  <TabsTrigger value={AccountOwnership.THIRD_PARTY}>
+                  <TabsTrigger
+                    value={AccountOwnership.THIRD_PARTY}
+                    className="text-xs sm:text-sm"
+                  >
                     Terceiros / Adicional
                   </TabsTrigger>
                 </TabsList>
@@ -1179,7 +1266,7 @@ export function ExpensesView({
 
       {/* Rich Primary Charts Section (no hiding behind extra clicks) */}
       <section className="grid gap-6 lg:grid-cols-2">
-        <Card className="lg:col-span-2">
+        <Card className="min-w-0 overflow-hidden lg:col-span-2">
           <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <CardTitle className="text-base">
@@ -1211,12 +1298,13 @@ export function ExpensesView({
               </div>
             ) : null}
           </CardHeader>
-          <CardContent>
-            <div className="h-72 w-full min-w-0">
+          <CardContent className="px-2 sm:px-6">
+            <div className="h-64 w-full min-w-0 sm:h-72">
               {mounted && monthlyCashflowData.length > 0 ? (
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart
                     data={monthlyCashflowData}
+                    margin={{ left: 0, right: 8, top: 8, bottom: 0 }}
                     className="cursor-pointer"
                     onClick={(state) => {
                       const label = state?.activeLabel;
@@ -1232,8 +1320,20 @@ export function ExpensesView({
                     }}
                   >
                     <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-                    <XAxis dataKey="monthLabel" tick={{ fontSize: 11 }} />
-                    <YAxis tick={{ fontSize: 11 }} width={64} />
+                    <XAxis
+                      dataKey="monthLabel"
+                      tick={{ fontSize: 10 }}
+                      interval={0}
+                    />
+                    <YAxis
+                      tick={{ fontSize: 10 }}
+                      width={42}
+                      tickFormatter={(v) =>
+                        Number(v) >= 1000
+                          ? `${(Number(v) / 1000).toFixed(Number(v) % 1000 === 0 ? 0 : 1)}k`
+                          : String(v)
+                      }
+                    />
                     <Tooltip
                       {...RECHARTS_TOOLTIP_STYLE}
                       formatter={(value) =>
@@ -1262,7 +1362,7 @@ export function ExpensesView({
           </CardContent>
         </Card>
 
-        <Card>
+        <Card className="min-w-0 overflow-hidden">
           <CardHeader>
             <CardTitle className="text-base">
               Gastos Fixos vs. Variáveis
@@ -1271,7 +1371,7 @@ export function ExpensesView({
               Proporção das despesas filtradas em {currency}.
             </CardDescription>
           </CardHeader>
-          <CardContent>
+          <CardContent className="px-2 sm:px-6">
             <div className="h-64 w-full min-w-0">
               {mounted && summary.splitData.length > 0 ? (
                 <ResponsiveContainer width="100%" height="100%">
@@ -1305,29 +1405,37 @@ export function ExpensesView({
           </CardContent>
         </Card>
 
-        <Card>
+        <Card className="min-w-0 overflow-hidden">
           <CardHeader>
             <CardTitle className="text-base">Gastos por Categoria</CardTitle>
             <CardDescription>
               Maiores categorias de despesa no recorte em {currency}.
             </CardDescription>
           </CardHeader>
-          <CardContent>
+          <CardContent className="px-2 sm:px-6">
             <div className="h-64 w-full min-w-0">
               {mounted && summary.categoryData.length > 0 ? (
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart
                     data={summary.categoryData}
                     layout="vertical"
-                    margin={{ left: 8, right: 16 }}
+                    margin={{ left: 0, right: 12 }}
                   >
                     <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-                    <XAxis type="number" tick={{ fontSize: 11 }} />
+                    <XAxis
+                      type="number"
+                      tick={{ fontSize: 10 }}
+                      tickFormatter={(v) =>
+                        Number(v) >= 1000
+                          ? `${(Number(v) / 1000).toFixed(1)}k`
+                          : String(v)
+                      }
+                    />
                     <YAxis
                       type="category"
                       dataKey="name"
-                      width={96}
-                      tick={{ fontSize: 11 }}
+                      width={86}
+                      tick={{ fontSize: 10 }}
                     />
                     <Tooltip
                       {...RECHARTS_TOOLTIP_STYLE}
@@ -1354,7 +1462,7 @@ export function ExpensesView({
           </CardContent>
         </Card>
 
-        <Card className="lg:col-span-2">
+        <Card className="min-w-0 overflow-hidden lg:col-span-2">
           <CardHeader>
             <CardTitle className="text-base">
               Onde Você Mais Gasta (Top Estabelecimentos)
@@ -1364,22 +1472,30 @@ export function ExpensesView({
               {currency}.
             </CardDescription>
           </CardHeader>
-          <CardContent className="grid gap-6 lg:grid-cols-2">
+          <CardContent className="grid gap-6 px-3 sm:px-6 lg:grid-cols-2">
             <div className="h-64 w-full min-w-0">
               {mounted && summary.topMerchants.length > 0 ? (
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart
                     data={summary.topMerchants}
                     layout="vertical"
-                    margin={{ left: 8, right: 16 }}
+                    margin={{ left: 0, right: 12 }}
                   >
                     <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-                    <XAxis type="number" tick={{ fontSize: 11 }} />
+                    <XAxis
+                      type="number"
+                      tick={{ fontSize: 10 }}
+                      tickFormatter={(v) =>
+                        Number(v) >= 1000
+                          ? `${(Number(v) / 1000).toFixed(1)}k`
+                          : String(v)
+                      }
+                    />
                     <YAxis
                       type="category"
                       dataKey="shortName"
-                      width={122}
-                      tick={{ fontSize: 11 }}
+                      width={96}
+                      tick={{ fontSize: 10 }}
                     />
                     <Tooltip
                       {...RECHARTS_TOOLTIP_STYLE}
@@ -1529,7 +1645,7 @@ export function ExpensesView({
 
       {/* Detailed Ledger Tabs */}
       <Tabs defaultValue="all" className="space-y-4">
-        <TabsList className="flex h-auto flex-wrap justify-start">
+        <TabsList className="flex h-auto w-full flex-wrap justify-start gap-1">
           <TabsTrigger value="all">
             Todas ({filteredTransactions.length})
           </TabsTrigger>

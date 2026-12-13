@@ -128,7 +128,7 @@ export function QuantNewsPanel({
   return (
     <div className="space-y-6">
       {showRisk ? (
-        <Card>
+        <Card className="min-w-0 overflow-hidden">
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
             <Activity className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
@@ -247,7 +247,7 @@ export function QuantNewsPanel({
       {showEquities ? (
         <>
           {/* Fundamental Scoring */}
-          <Card>
+          <Card className="min-w-0 overflow-hidden">
         <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
           <div>
             <CardTitle className="flex items-center gap-2 text-base">
@@ -284,7 +284,8 @@ export function QuantNewsPanel({
           ) : null}
 
           {quantAnalysis && quantAnalysis.fundamentalScores.length > 0 ? (
-            <Table>
+            <div className="overflow-x-auto">
+              <Table>
                 <TableHeader>
                   <TableRow>
                     <TableHead>Ticker</TableHead>
@@ -371,6 +372,7 @@ export function QuantNewsPanel({
                   })}
                 </TableBody>
               </Table>
+            </div>
           ) : (
             <div className="rounded-lg border border-dashed p-4 text-center text-xs text-muted-foreground">
               Cadastre ou sincronize Ações BR, FIIs ou Stocks para visualizar o

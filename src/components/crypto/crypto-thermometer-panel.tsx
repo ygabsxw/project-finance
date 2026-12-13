@@ -281,7 +281,7 @@ export function CryptoThermometerPanel({
       </Card>
 
       {/* +/-5% Bands & USDC Reserve */}
-      <Card>
+      <Card className="min-w-0 overflow-hidden">
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
             <ShieldCheck className="h-4 w-4 text-blue-600 dark:text-blue-400" />
@@ -370,7 +370,7 @@ export function CryptoThermometerPanel({
       </Card>
 
       {/* Crypto Quantitative Scoring */}
-      <Card>
+      <Card className="min-w-0 overflow-hidden">
         <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
           <div>
             <CardTitle className="flex items-center gap-2 text-base">
@@ -393,7 +393,8 @@ export function CryptoThermometerPanel({
 
         <CardContent className="min-w-0">
           {cryptoScores.length > 0 ? (
-            <Table>
+            <div className="overflow-x-auto">
+              <Table>
                 <TableHeader>
                   <TableRow>
                     <TableHead>Cripto</TableHead>
@@ -471,6 +472,7 @@ export function CryptoThermometerPanel({
                   })}
                 </TableBody>
               </Table>
+            </div>
           ) : (
             <div className="rounded-lg border border-dashed p-4 text-center text-xs text-muted-foreground">
               Cadastre ou sincronize criptomoedas voláteis (ex.: BTC, ETH, SOL)

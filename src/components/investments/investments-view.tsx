@@ -700,17 +700,19 @@ export function InvestmentsView({
         onValueChange={(v) => setActiveTab(v as InvestmentsTabKey)}
         className="space-y-6"
       >
-        <TabsList className="no-scrollbar flex h-auto w-full flex-nowrap justify-start overflow-x-auto sm:flex-wrap">
-          <TabsTrigger value="visao" className="shrink-0">
-            Visão Geral &amp; Alocação
+        <TabsList className="grid h-auto w-full grid-cols-2 gap-1 sm:inline-flex sm:w-fit">
+          <TabsTrigger value="visao" className="text-xs sm:text-sm">
+            <span className="sm:hidden">Visão Geral</span>
+            <span className="hidden sm:inline">Visão Geral &amp; Alocação</span>
           </TabsTrigger>
-          <TabsTrigger value="renda-fixa" className="shrink-0">
+          <TabsTrigger value="renda-fixa" className="text-xs sm:text-sm">
             Renda Fixa
           </TabsTrigger>
-          <TabsTrigger value="acoes" className="shrink-0">
-            Ações, FIIs &amp; Exterior
+          <TabsTrigger value="acoes" className="text-xs sm:text-sm">
+            <span className="sm:hidden">Ações &amp; FIIs</span>
+            <span className="hidden sm:inline">Ações, FIIs &amp; Exterior</span>
           </TabsTrigger>
-          <TabsTrigger value="cripto" className="shrink-0">
+          <TabsTrigger value="cripto" className="text-xs sm:text-sm">
             Cripto
           </TabsTrigger>
         </TabsList>

@@ -193,7 +193,7 @@ export function DashboardShell({
   );
 
   return (
-    <div className="min-h-screen bg-muted/20">
+    <div className="min-h-screen overflow-x-clip bg-muted/20">
       {/* Desktop Sidebar */}
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 border-r bg-background lg:block">
         {sidebarContent}
@@ -214,7 +214,7 @@ export function DashboardShell({
       ) : null}
 
       <div className="lg:pl-64">
-        <header className="sticky top-0 z-20 border-b bg-background/95 pt-[env(safe-area-inset-top)] backdrop-blur supports-[backdrop-filter]:bg-background/80">
+        <header className="sticky top-0 z-20 border-b bg-background pt-[env(safe-area-inset-top)]">
           <div className="flex h-14 items-center justify-between gap-2 px-3 sm:h-16 sm:gap-3 sm:px-6">
             <div className="flex items-center gap-2">
             <Button
@@ -308,7 +308,7 @@ export function DashboardShell({
           </div>
         </header>
 
-        <main className="mx-auto max-w-7xl p-3.5 pb-[calc(5.5rem+env(safe-area-inset-bottom))] sm:p-6 lg:pb-6">
+        <main className="mx-auto w-full max-w-7xl overflow-x-clip p-3.5 pb-[calc(5.5rem+env(safe-area-inset-bottom))] sm:p-6 lg:pb-6">
           {children}
         </main>
       </div>
