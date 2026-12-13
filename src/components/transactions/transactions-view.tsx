@@ -503,9 +503,14 @@ export function TransactionsView({
             tx.accountType,
           );
           return (
-            <div className="min-w-[140px] space-y-1">
-              <div className="text-xs font-medium">{tx.institution}</div>
-              <div className="text-[11px] text-muted-foreground">
+            <div className="max-w-[130px] space-y-1">
+              <div className="truncate text-xs font-medium">
+                {tx.institution}
+              </div>
+              <div
+                className="truncate text-[11px] text-muted-foreground"
+                title={tx.accountName}
+              >
                 {tx.accountName}
               </div>
               <Badge
@@ -527,7 +532,7 @@ export function TransactionsView({
           const needsSpecification = isUnspecifiedPurchase(tx);
 
           return (
-            <div className="min-w-[240px] space-y-1.5">
+            <div className="min-w-[180px] max-w-[320px] space-y-1.5">
               {isEditing ? (
                 <Input
                   value={editDescription}
@@ -537,9 +542,14 @@ export function TransactionsView({
                 />
               ) : (
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="font-medium">{tx.description}</span>
+                  <span
+                    className="max-w-full truncate font-medium"
+                    title={tx.description}
+                  >
+                    {tx.description}
+                  </span>
                   {tx.isInternalTransfer ? (
-                    <Badge variant="outline" className="text-[10px]">
+                    <Badge variant="outline" className="shrink-0 text-[10px]">
                       Interna (Deduplicada)
                     </Badge>
                   ) : null}
@@ -547,7 +557,7 @@ export function TransactionsView({
                     <button
                       type="button"
                       onClick={() => openSpecifyDialog(tx)}
-                      className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-600 hover:bg-amber-500/20 dark:text-amber-400"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-600 hover:bg-amber-500/20 dark:text-amber-400"
                     >
                       <HelpCircle className="h-3 w-3" />
                       Especificar
@@ -564,7 +574,10 @@ export function TransactionsView({
                   aria-label="Explicação"
                 />
               ) : (
-                <div className="rounded-md bg-muted/70 px-2 py-1 text-xs text-muted-foreground">
+                <div
+                  className="line-clamp-2 rounded-md bg-muted/70 px-2 py-1 text-xs leading-relaxed text-muted-foreground"
+                  title={tx.explanation}
+                >
                   {tx.explanation}
                 </div>
               )}
@@ -610,11 +623,15 @@ export function TransactionsView({
           }
 
           return (
-            <div className="flex flex-col gap-1">
-              <Badge variant="secondary" className="w-fit text-xs">
+            <div className="flex max-w-[140px] flex-col gap-1">
+              <Badge
+                variant="secondary"
+                className="w-fit max-w-full truncate text-xs"
+                title={tx.category}
+              >
                 {tx.category}
               </Badge>
-              <span className="text-[11px] text-muted-foreground">
+              <span className="truncate text-[11px] text-muted-foreground">
                 {RECURRENCE_LABELS[tx.recurrenceType]}
               </span>
             </div>
@@ -999,7 +1016,7 @@ export function TransactionsView({
                 {table.getHeaderGroups().map((headerGroup) => (
                   <TableRow key={headerGroup.id}>
                     {headerGroup.headers.map((header) => (
-                      <TableHead key={header.id}>
+                      <TableHead key={header.id} className="px-2.5">
                         {header.isPlaceholder
                           ? null
                           : flexRender(
@@ -1021,7 +1038,10 @@ export function TransactionsView({
                       }
                     >
                       {row.getVisibleCells().map((cell) => (
-                        <TableCell key={cell.id} className="align-top">
+                        <TableCell
+                          key={cell.id}
+                          className="px-2.5 align-top whitespace-normal"
+                        >
                           {flexRender(
                             cell.column.columnDef.cell,
                             cell.getContext(),
