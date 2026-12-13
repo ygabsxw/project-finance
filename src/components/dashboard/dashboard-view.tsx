@@ -69,6 +69,7 @@ import type {
 } from "@/lib/engines/advisor";
 import type { SilentLeakAuditResult } from "@/lib/ai/insights";
 import type { AllMarketIndicators } from "@/lib/integrations/macro-onchain";
+import { RECHARTS_TOOLTIP_STYLE } from "@/lib/chart-theme";
 import {
   ACCOUNT_TYPE_LABELS,
   formatDateShortBr,
@@ -284,6 +285,7 @@ export function DashboardView({
                   ))}
                 </Pie>
                 <Tooltip
+                  {...RECHARTS_TOOLTIP_STYLE}
                   formatter={(value) =>
                     formatMoney(Number(value ?? 0), currency)
                   }
@@ -546,6 +548,7 @@ export function DashboardView({
                       }
                     />
                     <Tooltip
+                      {...RECHARTS_TOOLTIP_STYLE}
                       formatter={(value) =>
                         formatMoney(Number(value ?? 0), currency)
                       }
@@ -594,6 +597,7 @@ export function DashboardView({
                     <XAxis dataKey="monthLabel" tick={{ fontSize: 11 }} />
                     <YAxis tick={{ fontSize: 11 }} width={64} />
                     <Tooltip
+                      {...RECHARTS_TOOLTIP_STYLE}
                       formatter={(value) =>
                         formatMoney(Number(value ?? 0), currency)
                       }

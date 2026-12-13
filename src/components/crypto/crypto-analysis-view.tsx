@@ -144,24 +144,36 @@ export function CryptoAnalysisView({
       ? globalCurrency
       : selectedCard?.nativeCurrency ?? "BRL";
 
-  const chartData = useMemo(
-    () =>
-      history.points.map((point) => {
-        const displayPrice =
-          selectedCard?.kind === "CRYPTO"
-            ? chartDisplayCurrency === "BRL"
-              ? point.priceBrl
-              : point.price
-            : point.price;
+  const chartData = useMemo(() => {
+    const firstPoint = history.points[0];
+    const firstPrice = firstPoint?.price ?? 0;
 
-        return {
-          label: formatPointLabel(point.timestamp, history.timeframe),
-          fullDate: new Date(point.timestamp).toLocaleString("pt-BR"),
-          value: Number(displayPrice.toFixed(4)),
-        };
-      }),
-    [history, selectedCard, chartDisplayCurrency],
-  );
+    return history.points.map((point) => {
+      const displayPrice =
+        selectedCard?.kind === "CRYPTO"
+          ? chartDisplayCurrency === "BRL"
+            ? point.priceBrl
+            : point.price
+          : point.price;
+      const changeFromStartPct =
+        firstPrice > 0 ? ((point.price - firstPrice) / firstPrice) * 100 : 0;
+
+      return {
+        label: formatPointLabel(point.timestamp, history.timeframe),
+        fullDate: new Date(point.timestamp).toLocaleString("pt-BR", {
+          day: "2-digit",
+          month: "2-digit",
+          year: "numeric",
+          hour: "2-digit",
+          minute: "2-digit",
+        }),
+        value: Number(displayPrice.toFixed(4)),
+        priceUsd: point.price,
+        priceBrl: point.priceBrl,
+        changeFromStartPct,
+      };
+    });
+  }, [history, selectedCard, chartDisplayCurrency]);
 
   const displayCurrent =
     selectedCard?.kind === "CRYPTO" && chartDisplayCurrency === "BRL"
@@ -377,16 +389,72 @@ export function CryptoAnalysisView({
                     }
                   />
                   <Tooltip
-                    labelFormatter={(_label, payload) =>
-                      payload?.[0]?.payload?.fullDate ?? _label
-                    }
-                    formatter={(value) => [
-                      formatAxisOrTooltipPrice(
-                        Number(value ?? 0),
-                        chartDisplayCurrency,
-                      ),
-                      selectedCard?.symbol ?? "Preço",
-                    ]}
+                    content={({ active, payload }) => {
+                      if (!active || !payload || payload.length === 0) {
+                        return null;
+                      }
+                      const point = payload[0]?.payload as
+                        | {
+                            fullDate?: string;
+                            value?: number;
+                            priceUsd?: number;
+                            priceBrl?: number;
+                            changeFromStartPct?: number;
+                          }
+                        | undefined;
+                      if (!point) return null;
+
+                      const delta = point.changeFromStartPct ?? 0;
+                      const deltaPositive = delta >= 0;
+
+                      return (
+                        <div className="rounded-lg border bg-popover p-3 text-xs text-popover-foreground shadow-lg">
+                          <div className="mb-1.5 font-semibold">
+                            {point.fullDate}
+                          </div>
+                          {selectedCard?.kind === "CRYPTO" ? (
+                            <div className="space-y-0.5">
+                              <div className="flex items-center justify-between gap-4">
+                                <span className="text-muted-foreground">BRL:</span>
+                                <span className="font-semibold">
+                                  {formatAxisOrTooltipPrice(
+                                    point.priceBrl ?? 0,
+                                    "BRL",
+                                  )}
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between gap-4">
+                                <span className="text-muted-foreground">USD:</span>
+                                <span className="font-semibold">
+                                  {formatAxisOrTooltipPrice(
+                                    point.priceUsd ?? 0,
+                                    "USD",
+                                  )}
+                                </span>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="font-semibold">
+                              {formatAxisOrTooltipPrice(
+                                point.value ?? 0,
+                                chartDisplayCurrency,
+                              )}
+                            </div>
+                          )}
+                          <div
+                            className={cn(
+                              "mt-1.5 border-t pt-1 text-[11px] font-medium",
+                              deltaPositive
+                                ? "text-emerald-600 dark:text-emerald-400"
+                                : "text-rose-600 dark:text-rose-400",
+                            )}
+                          >
+                            No período: {deltaPositive ? "+" : ""}
+                            {delta.toFixed(2)}%
+                          </div>
+                        </div>
+                      );
+                    }}
                   />
                   <Area
                     type="monotone"

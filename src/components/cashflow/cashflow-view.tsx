@@ -37,6 +37,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { RECHARTS_TOOLTIP_STYLE } from "@/lib/chart-theme";
 import {
   detectPaymentMethod,
   formatDateBr,
@@ -448,6 +449,7 @@ export function CashflowView({ transactions }: CashflowViewProps) {
                     <XAxis dataKey="monthLabel" tick={{ fontSize: 11 }} />
                     <YAxis tick={{ fontSize: 11 }} width={64} />
                     <Tooltip
+                      {...RECHARTS_TOOLTIP_STYLE}
                       formatter={(value) =>
                         formatMoney(Number(value ?? 0), currency)
                       }
@@ -491,6 +493,7 @@ export function CashflowView({ transactions }: CashflowViewProps) {
                       tick={{ fontSize: 11 }}
                     />
                     <Tooltip
+                      {...RECHARTS_TOOLTIP_STYLE}
                       formatter={(value) =>
                         formatMoney(Number(value ?? 0), currency)
                       }
@@ -539,6 +542,7 @@ export function CashflowView({ transactions }: CashflowViewProps) {
                       tick={{ fontSize: 11 }}
                     />
                     <Tooltip
+                      {...RECHARTS_TOOLTIP_STYLE}
                       formatter={(value) =>
                         formatMoney(Number(value ?? 0), currency)
                       }

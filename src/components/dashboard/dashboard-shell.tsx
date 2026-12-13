@@ -17,7 +17,6 @@ import {
   RefreshCw,
   ShieldCheck,
   SlidersHorizontal,
-  Sparkles,
   Sun,
   X,
 } from "lucide-react";
@@ -69,7 +68,6 @@ export function DashboardShell({
   const { currency, setCurrency, usdBrlRate } = useCurrency();
   const { theme, toggleTheme } = useTheme();
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [chatOpen, setChatOpen] = useState(false);
   const [quickTxOpen, setQuickTxOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<{
     text: string;
@@ -297,16 +295,6 @@ export function DashboardShell({
               type="button"
               size="sm"
               variant="outline"
-              onClick={() => setChatOpen(true)}
-            >
-              <Sparkles className="h-4 w-4 text-emerald-600 dark:text-emerald-400 sm:mr-2" />
-              <span className="hidden sm:inline">Chat IA</span>
-            </Button>
-
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
               onClick={handleSync}
               disabled={isSyncing}
             >
@@ -360,7 +348,7 @@ export function DashboardShell({
         <div
           role="status"
           className={cn(
-            "fixed bottom-20 right-4 z-50 flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-medium shadow-lg lg:bottom-5",
+            "fixed top-20 right-4 z-50 flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-medium shadow-lg",
             toastMessage.isError
               ? "border-destructive/40 bg-destructive text-destructive-foreground"
               : "border-emerald-500/40 bg-background text-foreground",
@@ -378,7 +366,7 @@ export function DashboardShell({
         onSuccess={(text) => setToastMessage({ text })}
       />
 
-      <PortfolioChatDrawer open={chatOpen} onClose={() => setChatOpen(false)} />
+      <PortfolioChatDrawer />
     </div>
   );
 }
