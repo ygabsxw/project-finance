@@ -455,16 +455,20 @@ export function InvestmentsView({
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>Ativo</TableHead>
-                  <TableHead>Classe</TableHead>
-                  <TableHead>Instituição</TableHead>
-                  <TableHead className="text-right">Qtd.</TableHead>
-                  <TableHead className="text-right">Preço Médio</TableHead>
-                  <TableHead className="text-right">Preço Atual</TableHead>
-                  <TableHead className="text-right">Posição</TableHead>
-                  <TableHead className="text-right">Rentabilidade</TableHead>
-                  <TableHead className="text-right">Peso</TableHead>
-                  <TableHead className="text-right">Ações</TableHead>
+                  <TableHead className="px-2.5">Ativo</TableHead>
+                  <TableHead className="px-2.5">Classe</TableHead>
+                  <TableHead className="hidden px-2.5 lg:table-cell">
+                    Instituição
+                  </TableHead>
+                  <TableHead className="px-2.5 text-right">Qtd.</TableHead>
+                  <TableHead className="hidden px-2.5 text-right md:table-cell">
+                    Preço Médio
+                  </TableHead>
+                  <TableHead className="px-2.5 text-right">Preço Atual</TableHead>
+                  <TableHead className="px-2.5 text-right">Posição</TableHead>
+                  <TableHead className="px-2.5 text-right">Rentabilidade</TableHead>
+                  <TableHead className="px-2.5 text-right">Peso</TableHead>
+                  <TableHead className="px-2.5 text-right">Ações</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -473,42 +477,52 @@ export function InvestmentsView({
                     const isPositive = asset.profitBrl >= 0;
                     return (
                       <TableRow key={asset.id}>
-                        <TableCell>
-                          <div className="font-medium">{asset.symbol}</div>
-                          <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                            <span>{asset.name}</span>
+                        <TableCell className="max-w-[165px] px-2.5 sm:max-w-[205px]">
+                          <div
+                            className="truncate font-medium"
+                            title={asset.symbol}
+                          >
+                            {asset.symbol}
+                          </div>
+                          <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+                            <span className="truncate" title={asset.name}>
+                              {asset.name}
+                            </span>
                             {asset.isLiquid ? (
-                              <Badge variant="outline" className="text-[10px]">
+                              <Badge
+                                variant="outline"
+                                className="shrink-0 text-[10px]"
+                              >
                                 Liquidez
                               </Badge>
                             ) : null}
                           </div>
                         </TableCell>
-                        <TableCell>
+                        <TableCell className="px-2.5">
                           <Badge variant="secondary">
                             {ASSET_CLASS_LABELS[asset.assetClass]}
                           </Badge>
                         </TableCell>
-                        <TableCell className="text-sm">
+                        <TableCell className="hidden px-2.5 text-sm lg:table-cell">
                           {asset.institution}
                         </TableCell>
-                        <TableCell className="text-right font-mono text-xs">
+                        <TableCell className="px-2.5 text-right font-mono text-xs">
                           {asset.quantity.toLocaleString("pt-BR", {
                             maximumFractionDigits: 6,
                           })}
                         </TableCell>
-                        <TableCell className="text-right text-sm">
+                        <TableCell className="hidden px-2.5 text-right text-sm md:table-cell">
                           {formatMoney(asset.averagePrice, asset.currency)}
                         </TableCell>
-                        <TableCell className="text-right text-sm">
+                        <TableCell className="px-2.5 text-right text-sm">
                           {formatMoney(asset.currentPrice, asset.currency)}
                         </TableCell>
-                        <TableCell className="text-right font-semibold">
+                        <TableCell className="px-2.5 text-right font-semibold">
                           {formatMoney(asset.totalBrl, "BRL")}
                         </TableCell>
                         <TableCell
                           className={cn(
-                            "text-right text-sm font-medium",
+                            "px-2.5 text-right text-sm font-medium",
                             isPositive ? "text-emerald-600" : "text-rose-600",
                           )}
                         >
@@ -521,10 +535,10 @@ export function InvestmentsView({
                             {formatPercent(asset.profitPct)}
                           </div>
                         </TableCell>
-                        <TableCell className="text-right text-sm">
+                        <TableCell className="px-2.5 text-right text-sm">
                           {formatPercent(asset.weightPct)}
                         </TableCell>
-                        <TableCell className="text-right">
+                        <TableCell className="px-2.5 text-right">
                           <div className="flex justify-end gap-1">
                             <Button
                               type="button"
