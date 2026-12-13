@@ -517,13 +517,34 @@ export function DashboardView({
         </Card>
 
         <Card>
-          <CardHeader>
-            <CardTitle className="text-base">
-              Evolução Patrimonial (90 dias)
-            </CardTitle>
-            <CardDescription>
-              Série histórica diária em {currency}.
-            </CardDescription>
+          <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-2">
+            <div>
+              <CardTitle className="text-base">
+                Evolução Patrimonial ({evolutionData.length}{" "}
+                {evolutionData.length === 1 ? "dia" : "dias"})
+              </CardTitle>
+              <CardDescription>
+                Série histórica diária em {currency} (escala ajustada ao
+                intervalo).
+              </CardDescription>
+            </div>
+            {evolutionData.length >= 2 ? (() => {
+              const first = evolutionData[0];
+              const last = evolutionData[evolutionData.length - 1];
+              const diff = last.value - first.value;
+              const pct = first.value > 0 ? (diff / first.value) * 100 : 0;
+              const isUp = diff >= 0;
+              return (
+                <Badge
+                  variant={isUp ? "secondary" : "destructive"}
+                  className="text-xs"
+                >
+                  {isUp ? "+" : ""}
+                  {formatMoney(diff, currency)} ({isUp ? "+" : ""}
+                  {pct.toFixed(2)}% desde {first.label})
+                </Badge>
+              );
+            })() : null}
           </CardHeader>
           <CardContent>
             <div className="h-72 w-full min-w-0">
@@ -539,13 +560,16 @@ export function DashboardView({
                     <CartesianGrid strokeDasharray="3 3" opacity={0.25} />
                     <XAxis dataKey="label" tick={{ fontSize: 11 }} minTickGap={24} />
                     <YAxis
+                      domain={["auto", "auto"]}
                       tick={{ fontSize: 11 }}
-                      width={68}
-                      tickFormatter={(v) =>
-                        currency === "USD"
-                          ? `$${Math.round(Number(v) / 1000)}k`
-                          : `R$${Math.round(Number(v) / 1000)}k`
-                      }
+                      width={72}
+                      tickFormatter={(v) => {
+                        const num = Number(v);
+                        const prefix = currency === "USD" ? "$" : "R$";
+                        return Math.abs(num) >= 1000
+                          ? `${prefix}${(num / 1000).toFixed(1)}k`
+                          : `${prefix}${num.toFixed(0)}`;
+                      }}
                     />
                     <Tooltip
                       {...RECHARTS_TOOLTIP_STYLE}
