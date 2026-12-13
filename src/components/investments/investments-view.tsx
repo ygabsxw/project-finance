@@ -1,15 +1,26 @@
 "use client";
 
 import { AssetClass } from "@prisma/client";
-import { Loader2, Pencil, Plus, Save, Search, Trash2 } from "lucide-react";
+import {
+  Check,
+  Loader2,
+  Pencil,
+  Plus,
+  Save,
+  Search,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useMemo, useState, useTransition } from "react";
+import { useEffect, useMemo, useState, useTransition } from "react";
+import { suggestAllocationTargetsAction } from "@/actions/insights";
 import {
   deleteAssetAction,
   lookupAssetAction,
   updateAllocationTargetsAction,
   upsertAssetAction,
 } from "@/actions/investments";
+import { CryptoAnalysisView } from "@/components/crypto/crypto-analysis-view";
 import { QuantNewsPanel } from "@/components/investments/quant-news-panel";
 import { useCurrency } from "@/components/providers/currency-provider";
 import { Badge } from "@/components/ui/badge";
@@ -49,8 +60,17 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ASSET_CLASS_LABELS, formatPercent } from "@/lib/format";
-import type { PortfolioNewsRadarResult } from "@/lib/ai/insights";
+import type {
+  AllocationSuggestionResult,
+  OpportunityRadarResult,
+  PortfolioNewsRadarResult,
+  RiskProfile,
+} from "@/lib/ai/insights";
 import type { PortfolioQuantAnalysis } from "@/lib/engines/quant";
+import type {
+  AssetHistoryResponse,
+  MarketOverviewCard,
+} from "@/lib/integrations/crypto-analysis";
 import { cn } from "@/lib/utils";
 
 export interface AssetRow {
@@ -71,26 +91,49 @@ export interface AllocationTargetRow {
   targetPercentage: number;
 }
 
+export type InvestmentsTabKey = "carteira" | "alocacao" | "quant" | "cripto";
+
 interface InvestmentsViewProps {
+  initialTab?: InvestmentsTabKey;
   assets: AssetRow[];
   checkingCashBrl: number;
   targets: AllocationTargetRow[];
   quantAnalysis?: PortfolioQuantAnalysis | null;
   newsRadar?: PortfolioNewsRadarResult | null;
+  opportunityRadar?: OpportunityRadarResult | null;
+  cryptoCards?: MarketOverviewCard[];
+  cryptoInitialHistory?: AssetHistoryResponse | null;
 }
 
 const ALL_CLASSES = Object.values(AssetClass);
 
 export function InvestmentsView({
+  initialTab = "carteira",
   assets,
   checkingCashBrl,
   targets,
   quantAnalysis = null,
   newsRadar = null,
+  opportunityRadar = null,
+  cryptoCards = [],
+  cryptoInitialHistory = null,
 }: InvestmentsViewProps) {
   const router = useRouter();
   const { usdBrlRate, formatMoney } = useCurrency();
   const [isPending, startTransition] = useTransition();
+  const [activeTab, setActiveTab] = useState<InvestmentsTabKey>(initialTab);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
+
+  // AI allocation suggestion state
+  const [riskProfile, setRiskProfile] = useState<RiskProfile>("MODERADO");
+  const [goalNote, setGoalNote] = useState("");
+  const [aiSuggestion, setAiSuggestion] =
+    useState<AllocationSuggestionResult | null>(null);
+  const [aiSuggestPending, startAiSuggestTransition] = useTransition();
+  const [aiSuggestError, setAiSuggestError] = useState<string | null>(null);
 
   // Asset dialog state
   const [assetDialogOpen, setAssetDialogOpen] = useState(false);
@@ -300,6 +343,31 @@ export function InvestmentsView({
     });
   }
 
+  function handleSuggestAllocation() {
+    setAiSuggestError(null);
+    startAiSuggestTransition(async () => {
+      try {
+        const result = await suggestAllocationTargetsAction({
+          riskProfile,
+          goalNote: goalNote.trim() || undefined,
+        });
+        setAiSuggestion(result);
+      } catch {
+        setAiSuggestError(
+          "Não foi possível gerar a sugestão de metas agora.",
+        );
+      }
+    });
+  }
+
+  function handleApplyAiSuggestion() {
+    if (!aiSuggestion) return;
+    setTargetMap({ ...aiSuggestion.targets });
+    setTargetMessage(
+      "Sugestão aplicada nos sliders abaixo! Revise os percentuais e clique em Salvar Metas.",
+    );
+  }
+
   function renderAssetsTable(filterClasses?: AssetClass[]) {
     const rows = filterClasses
       ? enrichedAssets.items.filter((a) => filterClasses.includes(a.assetClass))
@@ -430,7 +498,7 @@ export function InvestmentsView({
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">
-            Carteira de Investimentos
+            Investimentos & Mercado Cripto
           </h1>
           <p className="text-sm text-muted-foreground">
             Total investido: {formatMoney(enrichedAssets.totalInvestedBrl)} •
@@ -444,144 +512,296 @@ export function InvestmentsView({
         </Button>
       </div>
 
-      {/* Category Tabs */}
-      <Tabs defaultValue="overview" className="space-y-4">
+      {/* Unified 4-Tab Workspace */}
+      <Tabs
+        value={activeTab}
+        onValueChange={(v) => setActiveTab(v as InvestmentsTabKey)}
+        className="space-y-6"
+      >
         <TabsList className="flex h-auto flex-wrap justify-start">
-          <TabsTrigger value="overview">Visão Geral</TabsTrigger>
-          <TabsTrigger value="fixed_income">Renda Fixa</TabsTrigger>
-          <TabsTrigger value="br_equities">Ações & FIIs</TabsTrigger>
-          <TabsTrigger value="us">Exterior</TabsTrigger>
-          <TabsTrigger value="crypto">Cripto</TabsTrigger>
+          <TabsTrigger value="carteira">Posições & Carteira</TabsTrigger>
+          <TabsTrigger value="alocacao">Alocação & Metas (IA)</TabsTrigger>
+          <TabsTrigger value="quant">Quantitativo & Radar</TabsTrigger>
+          <TabsTrigger value="cripto">Mercado Cripto & Câmbio</TabsTrigger>
         </TabsList>
 
-        <TabsContent value="overview">{renderAssetsTable()}</TabsContent>
-        <TabsContent value="fixed_income">
-          {renderAssetsTable([AssetClass.FIXED_INCOME])}
+        <TabsContent value="carteira" className="space-y-4">
+          <Tabs defaultValue="overview" className="space-y-4">
+            <TabsList className="flex h-auto flex-wrap justify-start">
+              <TabsTrigger value="overview">Visão Geral</TabsTrigger>
+              <TabsTrigger value="fixed_income">Renda Fixa</TabsTrigger>
+              <TabsTrigger value="br_equities">Ações & FIIs</TabsTrigger>
+              <TabsTrigger value="us">Exterior</TabsTrigger>
+              <TabsTrigger value="crypto">Cripto</TabsTrigger>
+            </TabsList>
+
+            <TabsContent value="overview">{renderAssetsTable()}</TabsContent>
+            <TabsContent value="fixed_income">
+              {renderAssetsTable([AssetClass.FIXED_INCOME])}
+            </TabsContent>
+            <TabsContent value="br_equities">
+              {renderAssetsTable([AssetClass.BR_STOCK, AssetClass.FII])}
+            </TabsContent>
+            <TabsContent value="us">
+              {renderAssetsTable([AssetClass.US_STOCK])}
+            </TabsContent>
+            <TabsContent value="crypto">
+              {renderAssetsTable([AssetClass.CRYPTO])}
+            </TabsContent>
+          </Tabs>
         </TabsContent>
-        <TabsContent value="br_equities">
-          {renderAssetsTable([AssetClass.BR_STOCK, AssetClass.FII])}
-        </TabsContent>
-        <TabsContent value="us">
-          {renderAssetsTable([AssetClass.US_STOCK])}
-        </TabsContent>
-        <TabsContent value="crypto">
-          {renderAssetsTable([AssetClass.CRYPTO])}
-        </TabsContent>
-      </Tabs>
 
-      {/* Allocation Targets Configurator */}
-      <Card>
-        <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <CardTitle className="text-base">
-              Metas de Alocação por Classe
-            </CardTitle>
-            <CardDescription>
-              Ajuste os percentuais-alvo somando exatamente 100% para orientar
-              os próximos aportes.
-            </CardDescription>
-          </div>
-          <Badge
-            variant={
-              Math.abs(targetsSum - 100) <= 0.01 ? "secondary" : "destructive"
-            }
-          >
-            Soma atual: {targetsSum.toFixed(1)}%
-          </Badge>
-        </CardHeader>
+        <TabsContent value="alocacao" className="space-y-6">
+          {/* AI Allocation Advisor Card */}
+          <Card className="border-emerald-500/30 bg-emerald-500/5">
+            <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+              <div>
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <Sparkles className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                  Sugestão de Alocação por IA & Macro
+                </CardTitle>
+                <CardDescription>
+                  Combina seu perfil de risco com Selic/Juro Real e ciclo
+                  cripto para sugerir metas equilibradas somando 100%.
+                </CardDescription>
+              </div>
+              {aiSuggestion ? (
+                <Badge variant="outline" className="w-fit text-[10px]">
+                  {aiSuggestion.modelUsed}
+                </Badge>
+              ) : null}
+            </CardHeader>
 
-        <CardContent className="space-y-5">
-          {targetMessage ? (
-            <div className="rounded-md border px-3 py-2 text-sm">
-              {targetMessage}
-            </div>
-          ) : null}
+            <CardContent className="space-y-4">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+                <div className="space-y-1">
+                  <label className="text-xs font-medium">Perfil de risco</label>
+                  <Select
+                    value={riskProfile}
+                    onValueChange={(v) => setRiskProfile(v as RiskProfile)}
+                  >
+                    <SelectTrigger className="w-44">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="CONSERVADOR">Conservador</SelectItem>
+                      <SelectItem value="MODERADO">Moderado</SelectItem>
+                      <SelectItem value="ARROJADO">Arrojado</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
 
-          <div className="grid gap-5 md:grid-cols-2">
-            {ALL_CLASSES.map((cls) => {
-              const currentPct = currentPercentageByClass[cls] ?? 0;
-              const targetPct = targetMap[cls] ?? 0;
-              const diff = targetPct - currentPct;
-
-              return (
-                <div key={cls} className="space-y-2 rounded-lg border p-3.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-medium">
-                      {ASSET_CLASS_LABELS[cls]}
-                    </span>
-                    <div className="flex items-center gap-2 text-xs">
-                      <span className="text-muted-foreground">
-                        Atual: {currentPct.toFixed(1)}%
-                      </span>
-                      <span
-                        className={cn(
-                          "font-medium",
-                          diff > 2
-                            ? "text-amber-600"
-                            : diff < -2
-                              ? "text-blue-600"
-                              : "text-emerald-600",
-                        )}
-                      >
-                        ({diff >= 0 ? "+" : ""}
-                        {diff.toFixed(1)}%)
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-3">
-                    <Slider
-                      value={[targetPct]}
-                      min={0}
-                      max={100}
-                      step={1}
-                      onValueChange={(values) =>
-                        setTargetMap((prev) => ({
-                          ...prev,
-                          [cls]: values[0] ?? 0,
-                        }))
-                      }
-                      className="flex-1"
-                    />
-                    <Input
-                      type="number"
-                      min={0}
-                      max={100}
-                      step="0.5"
-                      value={targetPct}
-                      onChange={(e) =>
-                        setTargetMap((prev) => ({
-                          ...prev,
-                          [cls]: Number(e.target.value),
-                        }))
-                      }
-                      className="h-8 w-20 text-right text-xs"
-                    />
-                  </div>
-
-                  <Progress
-                    value={Math.min(100, currentPct)}
-                    className="h-1.5"
+                <div className="flex-1 space-y-1">
+                  <label className="text-xs font-medium">
+                    Objetivo (opcional)
+                  </label>
+                  <Input
+                    value={goalNote}
+                    onChange={(e) => setGoalNote(e.target.value)}
+                    placeholder="Ex.: equilibrar renda fixa no Brasil com dólar e BTC..."
+                    maxLength={200}
                   />
                 </div>
-              );
-            })}
-          </div>
 
-          <div className="flex justify-end">
-            <Button
-              type="button"
-              onClick={handleSaveTargets}
-              disabled={isPending || Math.abs(targetsSum - 100) > 0.01}
-            >
-              <Save className="mr-2 h-4 w-4" />
-              {isPending ? "Salvando..." : "Salvar Metas"}
-            </Button>
-          </div>
-        </CardContent>
-      </Card>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={handleSuggestAllocation}
+                  disabled={aiSuggestPending}
+                >
+                  {aiSuggestPending ? (
+                    <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+                  ) : (
+                    <Sparkles className="mr-1.5 h-4 w-4 text-emerald-600" />
+                  )}
+                  {aiSuggestPending ? "Calculando..." : "Sugerir Metas com IA"}
+                </Button>
+              </div>
 
-      <QuantNewsPanel quantAnalysis={quantAnalysis} newsRadar={newsRadar} />
+              {aiSuggestError ? (
+                <div className="text-xs text-destructive">{aiSuggestError}</div>
+              ) : null}
+
+              {aiSuggestion ? (
+                <div className="space-y-3 rounded-lg border bg-background p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs text-muted-foreground">
+                      {aiSuggestion.summary}
+                    </p>
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={handleApplyAiSuggestion}
+                    >
+                      <Check className="mr-1.5 h-3.5 w-3.5" />
+                      Aplicar Sugestão nos Sliders
+                    </Button>
+                  </div>
+
+                  <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                    {ALL_CLASSES.map((cls) => (
+                      <div
+                        key={cls}
+                        className="rounded-md border p-2.5 text-xs"
+                      >
+                        <div className="flex items-center justify-between font-semibold">
+                          <span>{ASSET_CLASS_LABELS[cls]}</span>
+                          <Badge variant="secondary">
+                            {aiSuggestion.targets[cls]}%
+                          </Badge>
+                        </div>
+                        <p className="mt-1 text-[11px] text-muted-foreground">
+                          {aiSuggestion.rationaleByClass[cls]}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+            </CardContent>
+          </Card>
+
+          {/* Allocation Targets Configurator */}
+          <Card>
+            <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <CardTitle className="text-base">
+                  Metas de Alocação por Classe
+                </CardTitle>
+                <CardDescription>
+                  Ajuste os percentuais-alvo somando exatamente 100% para
+                  orientar os próximos aportes.
+                </CardDescription>
+              </div>
+              <Badge
+                variant={
+                  Math.abs(targetsSum - 100) <= 0.01
+                    ? "secondary"
+                    : "destructive"
+                }
+              >
+                Soma atual: {targetsSum.toFixed(1)}%
+              </Badge>
+            </CardHeader>
+
+            <CardContent className="space-y-5">
+              {targetMessage ? (
+                <div className="rounded-md border px-3 py-2 text-sm">
+                  {targetMessage}
+                </div>
+              ) : null}
+
+              <div className="grid gap-5 md:grid-cols-2">
+                {ALL_CLASSES.map((cls) => {
+                  const currentPct = currentPercentageByClass[cls] ?? 0;
+                  const targetPct = targetMap[cls] ?? 0;
+                  const diff = targetPct - currentPct;
+
+                  return (
+                    <div key={cls} className="space-y-2 rounded-lg border p-3.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-medium">
+                          {ASSET_CLASS_LABELS[cls]}
+                        </span>
+                        <div className="flex items-center gap-2 text-xs">
+                          <span className="text-muted-foreground">
+                            Atual: {currentPct.toFixed(1)}%
+                          </span>
+                          <span
+                            className={cn(
+                              "font-medium",
+                              diff > 2
+                                ? "text-amber-600"
+                                : diff < -2
+                                  ? "text-blue-600"
+                                  : "text-emerald-600",
+                            )}
+                          >
+                            ({diff >= 0 ? "+" : ""}
+                            {diff.toFixed(1)}%)
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-3">
+                        <Slider
+                          value={[targetPct]}
+                          min={0}
+                          max={100}
+                          step={1}
+                          onValueChange={(values) =>
+                            setTargetMap((prev) => ({
+                              ...prev,
+                              [cls]: values[0] ?? 0,
+                            }))
+                          }
+                          className="flex-1"
+                        />
+                        <Input
+                          type="number"
+                          min={0}
+                          max={100}
+                          step="0.5"
+                          value={targetPct}
+                          onChange={(e) =>
+                            setTargetMap((prev) => ({
+                              ...prev,
+                              [cls]: Number(e.target.value),
+                            }))
+                          }
+                          className="h-8 w-20 text-right text-xs"
+                        />
+                      </div>
+
+                      <Progress
+                        value={Math.min(100, currentPct)}
+                        className="h-1.5"
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="flex justify-end">
+                <Button
+                  type="button"
+                  onClick={handleSaveTargets}
+                  disabled={isPending || Math.abs(targetsSum - 100) > 0.01}
+                >
+                  <Save className="mr-2 h-4 w-4" />
+                  {isPending ? "Salvando..." : "Salvar Metas"}
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="quant" className="space-y-6">
+          <QuantNewsPanel
+            quantAnalysis={quantAnalysis}
+            newsRadar={newsRadar}
+            opportunityRadar={opportunityRadar}
+          />
+        </TabsContent>
+
+        <TabsContent value="cripto" className="space-y-6">
+          {cryptoInitialHistory ? (
+            <CryptoAnalysisView
+              initialCards={cryptoCards}
+              initialHistory={cryptoInitialHistory}
+              indicators={quantAnalysis?.indicators ?? null}
+              cryptoQuant={quantAnalysis?.cryptoQuant ?? null}
+            />
+          ) : (
+            <Card>
+              <CardContent className="py-8 text-center text-sm text-muted-foreground">
+                Dados de mercado cripto indisponíveis no momento. Recarregue a
+                página para tentar novamente.
+              </CardContent>
+            </Card>
+          )}
+        </TabsContent>
+      </Tabs>
 
       {/* Asset Modal */}
       <Dialog open={assetDialogOpen} onOpenChange={setAssetDialogOpen}>

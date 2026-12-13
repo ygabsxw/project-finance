@@ -1,15 +1,35 @@
 import { AccountType } from "@prisma/client";
 import { redirect } from "next/navigation";
 import { InvestmentsView } from "@/components/investments/investments-view";
-import { fetchPortfolioNewsRadar } from "@/lib/ai/insights";
+import {
+  fetchOpportunityRadar,
+  fetchPortfolioNewsRadar,
+} from "@/lib/ai/insights";
 import { requireAuthorizedUser, UnauthorizedError } from "@/lib/auth-guard";
 import { toNumber } from "@/lib/engines/classifier";
 import { analyzePortfolioQuant } from "@/lib/engines/quant";
+import {
+  fetchAssetHistory,
+  fetchMarketOverview,
+} from "@/lib/integrations/crypto-analysis";
 import { prisma } from "@/lib/prisma";
 
 export const dynamic = "force-dynamic";
 
-export default async function InvestmentsPage() {
+type InvestmentsTabKey = "carteira" | "alocacao" | "quant" | "cripto";
+
+function normalizeTab(tab?: string): InvestmentsTabKey {
+  if (tab === "alocacao" || tab === "quant" || tab === "cripto") {
+    return tab;
+  }
+  return "carteira";
+}
+
+export default async function InvestmentsPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ tab?: string }>;
+}) {
   try {
     await requireAuthorizedUser();
   } catch (error) {
@@ -19,6 +39,9 @@ export default async function InvestmentsPage() {
     throw error;
   }
 
+  const resolvedSearchParams = searchParams ? await searchParams : {};
+  const initialTab = normalizeTab(resolvedSearchParams.tab);
+
   const [
     assets,
     checkingAccounts,
@@ -26,6 +49,9 @@ export default async function InvestmentsPage() {
     latestSnapshot,
     quantAnalysis,
     newsRadar,
+    opportunityRadar,
+    cryptoOverview,
+    btcInitialHistory,
   ] = await Promise.all([
     prisma.asset.findMany({
       orderBy: [{ assetClass: "asc" }, { symbol: "asc" }],
@@ -41,6 +67,9 @@ export default async function InvestmentsPage() {
     }),
     analyzePortfolioQuant().catch(() => null),
     fetchPortfolioNewsRadar().catch(() => null),
+    fetchOpportunityRadar().catch(() => null),
+    fetchMarketOverview().catch(() => ({ cards: [], usdBrlRate: 5.7 })),
+    fetchAssetHistory("BTC", "1D").catch(() => null),
   ]);
 
   const usdBrlRate = latestSnapshot
@@ -54,6 +83,7 @@ export default async function InvestmentsPage() {
 
   return (
     <InvestmentsView
+      initialTab={initialTab}
       assets={assets.map((asset) => ({
         id: asset.id,
         symbol: asset.symbol,
@@ -73,6 +103,9 @@ export default async function InvestmentsPage() {
       }))}
       quantAnalysis={quantAnalysis}
       newsRadar={newsRadar}
+      opportunityRadar={opportunityRadar}
+      cryptoCards={cryptoOverview.cards}
+      cryptoInitialHistory={btcInitialHistory}
     />
   );
 }

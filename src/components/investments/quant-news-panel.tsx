@@ -2,7 +2,9 @@
 
 import {
   Activity,
+  AlertTriangle,
   BarChart3,
+  Compass,
   ExternalLink,
   Loader2,
   Newspaper,
@@ -10,7 +12,10 @@ import {
 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
-import { refreshPortfolioNewsRadarAction } from "@/actions/insights";
+import {
+  refreshOpportunityRadarAction,
+  refreshPortfolioNewsRadarAction,
+} from "@/actions/insights";
 import { useCurrency } from "@/components/providers/currency-provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -31,6 +36,7 @@ import {
 } from "@/components/ui/table";
 import type {
   NewsSentiment,
+  OpportunityRadarResult,
   PortfolioNewsRadarResult,
 } from "@/lib/ai/insights";
 import type {
@@ -42,6 +48,7 @@ import { ASSET_CLASS_LABELS } from "@/lib/format";
 interface QuantNewsPanelProps {
   quantAnalysis: PortfolioQuantAnalysis | null;
   newsRadar: PortfolioNewsRadarResult | null;
+  opportunityRadar?: OpportunityRadarResult | null;
 }
 
 const TIER_META: Record<
@@ -73,11 +80,14 @@ function formatMetric(value: number | null, suffix = "", scale = 1): string {
 export function QuantNewsPanel({
   quantAnalysis,
   newsRadar,
+  opportunityRadar = null,
 }: QuantNewsPanelProps) {
   const router = useRouter();
   const { formatMoney } = useCurrency();
   const [newsPending, startNewsTransition] = useTransition();
+  const [oppPending, startOppTransition] = useTransition();
   const [newsError, setNewsError] = useState<string | null>(null);
+  const [oppError, setOppError] = useState<string | null>(null);
 
   function handleRefreshNews() {
     setNewsError(null);
@@ -87,6 +97,18 @@ export function QuantNewsPanel({
         router.refresh();
       } catch {
         setNewsError("Não foi possível atualizar o radar de notícias.");
+      }
+    });
+  }
+
+  function handleRefreshOpportunities() {
+    setOppError(null);
+    startOppTransition(async () => {
+      try {
+        await refreshOpportunityRadarAction({ forceRefresh: true });
+        router.refresh();
+      } catch {
+        setOppError("Não foi possível atualizar o radar de oportunidades.");
       }
     });
   }
@@ -211,24 +233,48 @@ export function QuantNewsPanel({
 
       {/* Fundamental Scoring */}
       <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base">
-            <BarChart3 className="h-4 w-4 text-blue-600 dark:text-blue-400" />
-            Scoring Fundamentalista (Fórmula Mágica & Qualidade)
-          </CardTitle>
-          <CardDescription>
-            Combina EV/EBITDA + ROE/ROIC, Dividend Yield e alavancagem para
-            Ações BR, FIIs e Exterior (tolerante a campos parciais).
-          </CardDescription>
+        <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+          <div>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <BarChart3 className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+              Scoring Fundamentalista (Fórmula Mágica & Qualidade)
+            </CardTitle>
+            <CardDescription>
+              Combina EV/EBITDA + ROE/ROIC, Dividend Yield e alavancagem com
+              peso do capital investido na carteira.
+            </CardDescription>
+          </div>
+          {quantAnalysis?.weightedFundamentalScore !== null &&
+          quantAnalysis?.weightedFundamentalScore !== undefined ? (
+            <Badge variant="secondary" className="w-fit">
+              Nota Ponderada da Carteira:{" "}
+              {quantAnalysis.weightedFundamentalScore.toFixed(1)}/100
+            </Badge>
+          ) : null}
         </CardHeader>
 
-        <CardContent>
+        <CardContent className="space-y-4">
+          {quantAnalysis && quantAnalysis.concentrationAlerts.length > 0 ? (
+            <div className="space-y-1.5 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-xs">
+              <div className="flex items-center gap-1.5 font-semibold text-amber-700 dark:text-amber-400">
+                <AlertTriangle className="h-3.5 w-3.5" />
+                Alertas de Concentração & Qualidade
+              </div>
+              {quantAnalysis.concentrationAlerts.map((alertText) => (
+                <p key={alertText} className="text-muted-foreground">
+                  • {alertText}
+                </p>
+              ))}
+            </div>
+          ) : null}
+
           {quantAnalysis && quantAnalysis.fundamentalScores.length > 0 ? (
             <div className="overflow-x-auto">
               <Table>
                 <TableHeader>
                   <TableRow>
                     <TableHead>Ticker</TableHead>
+                    <TableHead className="text-right">Capital (Peso)</TableHead>
                     <TableHead>Nota</TableHead>
                     <TableHead>Fórmula Mágica</TableHead>
                     <TableHead>Qualidade / DY</TableHead>
@@ -246,6 +292,18 @@ export function QuantNewsPanel({
                       <TableRow key={score.symbol}>
                         <TableCell className="font-semibold">
                           {score.symbol}
+                        </TableCell>
+                        <TableCell className="text-right text-xs">
+                          <div className="font-medium">
+                            {score.valueBrl !== undefined
+                              ? formatMoney(score.valueBrl)
+                              : "N/D"}
+                          </div>
+                          <div className="text-[11px] text-muted-foreground">
+                            {score.weightPct !== undefined
+                              ? `${score.weightPct.toFixed(1)}%`
+                              : "—"}
+                          </div>
                         </TableCell>
                         <TableCell>
                           <div className="flex items-center gap-1.5">
@@ -381,6 +439,107 @@ export function QuantNewsPanel({
           ) : (
             <div className="rounded-lg border border-dashed p-4 text-center text-xs text-muted-foreground">
               Nenhuma manchete recente encontrada para os ativos da carteira.
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Out-of-Portfolio Opportunity Radar */}
+      <Card>
+        <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3">
+          <div>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Compass className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+              Radar de Oportunidades (Fora da Carteira)
+            </CardTitle>
+            <CardDescription>
+              Ativos líquidos que você ainda não possui com bom score
+              fundamentalista e/ou manchetes construtivas recentes.
+            </CardDescription>
+          </div>
+
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={handleRefreshOpportunities}
+            disabled={oppPending}
+          >
+            {oppPending ? (
+              <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
+            )}
+            {oppPending ? "Analisando..." : "Atualizar Radar"}
+          </Button>
+        </CardHeader>
+
+        <CardContent className="space-y-3">
+          {oppError ? (
+            <div className="text-xs text-destructive">{oppError}</div>
+          ) : null}
+
+          {opportunityRadar && opportunityRadar.items.length > 0 ? (
+            <>
+              <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+                {opportunityRadar.items.map((opp) => (
+                  <div
+                    key={opp.symbol}
+                    className="flex flex-col justify-between gap-2.5 rounded-lg border p-3.5"
+                  >
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <span className="font-semibold text-sm">
+                            {opp.symbol}
+                          </span>
+                          <span className="ml-1.5 text-xs text-muted-foreground">
+                            {opp.name}
+                          </span>
+                        </div>
+                        {opp.totalScore !== null ? (
+                          <Badge variant="default" className="text-[10px]">
+                            Score {opp.totalScore.toFixed(0)}
+                          </Badge>
+                        ) : null}
+                      </div>
+
+                      <div className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                        {ASSET_CLASS_LABELS[opp.assetClass]} • {opp.reason}
+                      </div>
+
+                      {opp.positiveHeadline ? (
+                        <a
+                          href={opp.headlineLink ?? "#"}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="block rounded bg-muted/50 p-2 text-xs hover:bg-muted"
+                        >
+                          <div className="flex items-start justify-between gap-1.5">
+                            <span className="line-clamp-2 font-medium">
+                              {opp.positiveHeadline}
+                            </span>
+                            <ExternalLink className="mt-0.5 h-3 w-3 shrink-0 text-muted-foreground" />
+                          </div>
+                          {opp.headlinePublisher ? (
+                            <span className="mt-1 block text-[10px] text-muted-foreground">
+                              {opp.headlinePublisher}
+                            </span>
+                          ) : null}
+                        </a>
+                      ) : null}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <p className="text-[11px] text-muted-foreground">
+                {opportunityRadar.disclaimer}
+              </p>
+            </>
+          ) : (
+            <div className="rounded-lg border border-dashed p-4 text-center text-xs text-muted-foreground">
+              Clique em <strong className="text-foreground">Atualizar Radar</strong>{" "}
+              para escanear ativos fora da sua carteira.
             </div>
           )}
         </CardContent>

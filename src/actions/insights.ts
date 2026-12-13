@@ -3,9 +3,11 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import {
+  fetchOpportunityRadar,
   fetchPortfolioNewsRadar,
   generateMonthlyCfoInsight,
   runSilentLeakAudit,
+  suggestAllocationTargetsWithAi,
 } from "@/lib/ai/insights";
 import { requireAuthorizedUser } from "@/lib/auth-guard";
 import { classifyUnknownTransactionsWithAi } from "@/lib/engines/classifier";
@@ -32,6 +34,11 @@ const newsRadarInputSchema = z
     forceRefresh: z.boolean().optional(),
   })
   .optional();
+
+const allocationSuggestInputSchema = z.object({
+  riskProfile: z.enum(["CONSERVADOR", "MODERADO", "ARROJADO"]),
+  goalNote: z.string().trim().max(240).optional(),
+});
 
 export async function generateMonthlyInsightAction(input?: unknown) {
   await requireAuthorizedUser();
@@ -82,6 +89,26 @@ export async function refreshPortfolioNewsRadarAction(input?: unknown) {
   await requireAuthorizedUser();
   const parsed = newsRadarInputSchema.parse(input);
   const result = await fetchPortfolioNewsRadar({
+    forceRefresh: parsed?.forceRefresh ?? true,
+  });
+
+  revalidatePath("/investimentos");
+  return result;
+}
+
+export async function suggestAllocationTargetsAction(input: unknown) {
+  await requireAuthorizedUser();
+  const parsed = allocationSuggestInputSchema.parse(input);
+  return suggestAllocationTargetsWithAi({
+    riskProfile: parsed.riskProfile,
+    goalNote: parsed.goalNote,
+  });
+}
+
+export async function refreshOpportunityRadarAction(input?: unknown) {
+  await requireAuthorizedUser();
+  const parsed = newsRadarInputSchema.parse(input);
+  const result = await fetchOpportunityRadar({
     forceRefresh: parsed?.forceRefresh ?? true,
   });
 

@@ -1,4 +1,5 @@
 import {
+  AccountType,
   AssetClass,
   Prisma,
   RecurrenceType,
@@ -9,7 +10,10 @@ import { z } from "zod";
 import { generateStructuredWithFallback } from "@/lib/ai/provider";
 import { sanitizeObjectForAi, sanitizeTextForAi } from "@/lib/ai/sanitizer";
 import { toNumber } from "@/lib/engines/classifier";
+import { fetchAssetFundamentals } from "@/lib/engines/quant";
+import { ASSET_CLASS_LABELS } from "@/lib/format";
 import { getAllMarketIndicators } from "@/lib/integrations/macro-onchain";
+import { fetchUsdBrlRate } from "@/lib/integrations/market-data";
 import { prisma } from "@/lib/prisma";
 
 const yahooFinance = new YahooFinance({
@@ -17,8 +21,10 @@ const yahooFinance = new YahooFinance({
 });
 
 const SIX_HOURS_MS = 6 * 60 * 60 * 1000;
+const TWELVE_HOURS_MS = 12 * 60 * 60 * 1000;
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 const NEWS_CACHE_KEY = "NEWS:PORTFOLIO";
+const OPPORTUNITY_CACHE_KEY = "RADAR:OPPORTUNITIES";
 export const SILENT_LEAKS_CACHE_KEY = "AUDIT:SILENT_LEAKS";
 
 const STABLECOIN_SYMBOLS = new Set(["USDC", "USDT", "FDUSD", "DAI", "BUSD"]);
@@ -895,6 +901,466 @@ export async function fetchPortfolioNewsRadar(
       key: NEWS_CACHE_KEY,
       payloadJson: payload as unknown as Prisma.InputJsonValue,
       expiresAt: new Date(Date.now() + SIX_HOURS_MS),
+    },
+  });
+
+  return payload;
+}
+
+export type RiskProfile = "CONSERVADOR" | "MODERADO" | "ARROJADO";
+
+export interface AllocationSuggestionResult {
+  riskProfile: RiskProfile;
+  targets: Record<AssetClass, number>;
+  rationaleByClass: Record<AssetClass, string>;
+  summary: string;
+  modelUsed: string;
+}
+
+const aiAllocationSchema = z.object({
+  targets: z.object({
+    FIXED_INCOME: z.number().min(0).max(100),
+    BR_STOCK: z.number().min(0).max(100),
+    FII: z.number().min(0).max(100),
+    US_STOCK: z.number().min(0).max(100),
+    CRYPTO: z.number().min(0).max(100),
+    CASH: z.number().min(0).max(100),
+  }),
+  rationaleByClass: z.object({
+    FIXED_INCOME: z.string().min(5).max(240),
+    BR_STOCK: z.string().min(5).max(240),
+    FII: z.string().min(5).max(240),
+    US_STOCK: z.string().min(5).max(240),
+    CRYPTO: z.string().min(5).max(240),
+    CASH: z.string().min(5).max(240),
+  }),
+  summary: z.string().min(10).max(500),
+});
+
+function normalizeTargetsTo100(
+  raw: Record<AssetClass, number>,
+): Record<AssetClass, number> {
+  const classes = Object.values(AssetClass);
+  const clamped: Record<AssetClass, number> = {
+    FIXED_INCOME: Math.max(0, raw.FIXED_INCOME),
+    BR_STOCK: Math.max(0, raw.BR_STOCK),
+    FII: Math.max(0, raw.FII),
+    US_STOCK: Math.max(0, raw.US_STOCK),
+    CRYPTO: Math.max(0, raw.CRYPTO),
+    CASH: Math.max(0, raw.CASH),
+  };
+
+  const sum = classes.reduce((acc, cls) => acc + clamped[cls], 0);
+  if (sum <= 0) {
+    return {
+      FIXED_INCOME: 45,
+      BR_STOCK: 15,
+      FII: 10,
+      US_STOCK: 20,
+      CRYPTO: 5,
+      CASH: 5,
+    };
+  }
+
+  const normalized = { ...clamped };
+  let running = 0;
+  for (let i = 0; i < classes.length; i += 1) {
+    const cls = classes[i];
+    if (i === classes.length - 1) {
+      normalized[cls] = Math.max(0, Math.round(100 - running));
+    } else {
+      const pct = Math.round((clamped[cls] / sum) * 100);
+      normalized[cls] = pct;
+      running += pct;
+    }
+  }
+
+  // Re-ensure exact sum === 100
+  const finalSum = classes.reduce((acc, cls) => acc + normalized[cls], 0);
+  if (finalSum !== 100) {
+    normalized.FIXED_INCOME = Math.max(
+      0,
+      normalized.FIXED_INCOME + (100 - finalSum),
+    );
+  }
+  return normalized;
+}
+
+/**
+ * Generates AI-assisted (with deterministic macro-adjusted fallback) target
+ * allocation percentages summing exactly 100% across all AssetClasses.
+ */
+export async function suggestAllocationTargetsWithAi(params: {
+  riskProfile: RiskProfile;
+  goalNote?: string;
+}): Promise<AllocationSuggestionResult> {
+  const [assets, checkingAccounts, usdBrlRate, indicators] = await Promise.all([
+    prisma.asset.findMany(),
+    prisma.account.findMany({
+      where: { type: AccountType.CHECKING },
+      select: { balance: true, currency: true },
+    }),
+    fetchUsdBrlRate().catch(() => 5.7),
+    getAllMarketIndicators().catch(() => null),
+  ]);
+
+  const classTotals = new Map<AssetClass, number>();
+  for (const cls of Object.values(AssetClass)) {
+    classTotals.set(cls, 0);
+  }
+
+  const checkingBrl = checkingAccounts.reduce((sum, acc) => {
+    const bal = Math.max(0, toNumber(acc.balance));
+    return sum + (acc.currency.toUpperCase() === "USD" ? bal * usdBrlRate : bal);
+  }, 0);
+  classTotals.set(AssetClass.CASH, checkingBrl);
+
+  for (const asset of assets) {
+    const val = Math.max(
+      0,
+      toNumber(asset.quantity) * toNumber(asset.currentPrice),
+    );
+    const valBrl = asset.currency.toUpperCase() === "USD" ? val * usdBrlRate : val;
+    classTotals.set(
+      asset.assetClass,
+      (classTotals.get(asset.assetClass) ?? 0) + valBrl,
+    );
+  }
+
+  const totalBrl = Array.from(classTotals.values()).reduce((s, v) => s + v, 0);
+  const currentBreakdownPct = Object.fromEntries(
+    Object.values(AssetClass).map((cls) => [
+      cls,
+      totalBrl > 0
+        ? Number((((classTotals.get(cls) ?? 0) / totalBrl) * 100).toFixed(1))
+        : 0,
+    ]),
+  );
+
+  // Deterministic macro-aware baseline by risk profile
+  const baselineByProfile: Record<RiskProfile, Record<AssetClass, number>> = {
+    CONSERVADOR: {
+      FIXED_INCOME: 60,
+      BR_STOCK: 10,
+      FII: 10,
+      US_STOCK: 10,
+      CRYPTO: 2,
+      CASH: 8,
+    },
+    MODERADO: {
+      FIXED_INCOME: 40,
+      BR_STOCK: 15,
+      FII: 12,
+      US_STOCK: 20,
+      CRYPTO: 8,
+      CASH: 5,
+    },
+    ARROJADO: {
+      FIXED_INCOME: 22,
+      BR_STOCK: 20,
+      FII: 13,
+      US_STOCK: 25,
+      CRYPTO: 15,
+      CASH: 5,
+    },
+  };
+
+  const baselineTargets = normalizeTargetsTo100(
+    baselineByProfile[params.riskProfile],
+  );
+
+  const macroSelic = indicators?.macro.available
+    ? indicators.macro.selicMetaPct
+    : null;
+  const macroReal = indicators?.macro.available
+    ? indicators.macro.realInterestRatePct
+    : null;
+  const mayer = indicators?.mayer.available
+    ? indicators.mayer.mayerMultiple
+    : null;
+
+  const deterministicRationale: Record<AssetClass, string> = {
+    FIXED_INCOME:
+      macroReal !== null && macroReal >= 5
+        ? `Aproveita o juro real elevado (${macroReal.toFixed(1)}% a.a.) para liquidez e títulos pós/IPCA+.`
+        : "Base defensiva para estabilidade e liquidez da carteira.",
+    BR_STOCK:
+      "Exposição a ações brasileiras geradoras de caixa e dividendos.",
+    FII: "Renda passiva mensal em fundos imobiliários para compor fluxo.",
+    US_STOCK:
+      "Proteção cambial em dólar e participação nas maiores empresas globais.",
+    CRYPTO:
+      mayer !== null && mayer < 1.0
+        ? `Assimetria favorável com Múltiplo de Mayer em ${mayer.toFixed(2)}, mantendo disciplina de risco.`
+        : "Parcela assimétrica de longo prazo controlada por bandas de volatilidade.",
+    CASH: "Reserva operacional imediata para oportunidades e despesas mensais.",
+  };
+
+  const fallbackResult: AllocationSuggestionResult = {
+    riskProfile: params.riskProfile,
+    targets: baselineTargets,
+    rationaleByClass: deterministicRationale,
+    summary: `Sugestão ${params.riskProfile.toLowerCase()} calibrada ao cenário macro atual${macroSelic !== null ? ` (Selic ${macroSelic.toFixed(2)}%)` : ""}, somando exatamente 100%.`,
+    modelUsed: "deterministic-ts",
+  };
+
+  const contextPayload = sanitizeObjectForAi({
+    riskProfile: params.riskProfile,
+    goalNote: params.goalNote?.trim() || "Construção equilibrada de patrimônio",
+    currentBreakdownPct,
+    macro: {
+      selicPct: macroSelic,
+      ipca12mPct: indicators?.macro.available
+        ? indicators.macro.ipca12mPct
+        : null,
+      realInterestRatePct: macroReal,
+    },
+    cryptoCycle: {
+      mayerMultiple: mayer,
+      fearAndGreed: indicators?.fearAndGreed.available
+        ? indicators.fearAndGreed.value
+        : null,
+    },
+    classLabels: ASSET_CLASS_LABELS,
+  });
+
+  const aiResult = await generateStructuredWithFallback({
+    task: "CFO_REPORT",
+    schema: aiAllocationSchema,
+    system: [
+      "Você é um estrategista quantitativo de alocação de ativos falando em português do Brasil.",
+      "Receberá o perfil de risco do usuário, alocação atual (%) e indicadores macro/cripto.",
+      "Sugira metas percentuais inteiras para as 6 classes (FIXED_INCOME, BR_STOCK, FII, US_STOCK, CRYPTO, CASH) cuja soma dê EXATAMENTE 100.",
+      "Escreva uma justificativa objetiva de 1 frase por classe e um resumo geral curto.",
+    ].join(" "),
+    prompt: JSON.stringify(contextPayload),
+    maxOutputTokens: 900,
+  });
+
+  if (!aiResult.ok) {
+    return fallbackResult;
+  }
+
+  return {
+    riskProfile: params.riskProfile,
+    targets: normalizeTargetsTo100(aiResult.data.targets),
+    rationaleByClass: aiResult.data.rationaleByClass,
+    summary: aiResult.data.summary,
+    modelUsed: aiResult.modelUsed,
+  };
+}
+
+export interface OpportunityRadarItem {
+  symbol: string;
+  name: string;
+  assetClass: AssetClass;
+  totalScore: number | null;
+  magicFormulaScore: number | null;
+  qualityDividendScore: number | null;
+  highlights: string[];
+  positiveHeadline: string | null;
+  headlineLink: string | null;
+  headlinePublisher: string | null;
+  reason: string;
+}
+
+export interface OpportunityRadarResult {
+  generatedAt: string;
+  cached: boolean;
+  disclaimer: string;
+  items: OpportunityRadarItem[];
+}
+
+const REFERENCE_OPPORTUNITY_UNIVERSE: Array<{
+  symbol: string;
+  yahooSymbol: string;
+  name: string;
+  assetClass: AssetClass;
+}> = [
+  {
+    symbol: "WEGE3",
+    yahooSymbol: "WEGE3.SA",
+    name: "WEG S.A.",
+    assetClass: AssetClass.BR_STOCK,
+  },
+  {
+    symbol: "ITUB4",
+    yahooSymbol: "ITUB4.SA",
+    name: "Itaú Unibanco",
+    assetClass: AssetClass.BR_STOCK,
+  },
+  {
+    symbol: "BBAS3",
+    yahooSymbol: "BBAS3.SA",
+    name: "Banco do Brasil",
+    assetClass: AssetClass.BR_STOCK,
+  },
+  {
+    symbol: "EGIE3",
+    yahooSymbol: "EGIE3.SA",
+    name: "Engie Brasil",
+    assetClass: AssetClass.BR_STOCK,
+  },
+  {
+    symbol: "TAEE11",
+    yahooSymbol: "TAEE11.SA",
+    name: "Taesa",
+    assetClass: AssetClass.BR_STOCK,
+  },
+  {
+    symbol: "HGLG11",
+    yahooSymbol: "HGLG11.SA",
+    name: "CSHG Logística FII",
+    assetClass: AssetClass.FII,
+  },
+  {
+    symbol: "KNRI11",
+    yahooSymbol: "KNRI11.SA",
+    name: "Kinea Renda Imobiliária FII",
+    assetClass: AssetClass.FII,
+  },
+  {
+    symbol: "VOO",
+    yahooSymbol: "VOO",
+    name: "Vanguard S&P 500 ETF",
+    assetClass: AssetClass.US_STOCK,
+  },
+  {
+    symbol: "SCHD",
+    yahooSymbol: "SCHD",
+    name: "Schwab US Dividend Equity ETF",
+    assetClass: AssetClass.US_STOCK,
+  },
+  {
+    symbol: "MSFT",
+    yahooSymbol: "MSFT",
+    name: "Microsoft Corp.",
+    assetClass: AssetClass.US_STOCK,
+  },
+];
+
+/**
+ * Evaluates liquid reference equities/FIIs NOT currently held in the user's
+ * portfolio, combining quantitative fundamentals and positive recent headlines.
+ */
+export async function fetchOpportunityRadar(
+  options: { forceRefresh?: boolean } = {},
+): Promise<OpportunityRadarResult> {
+  if (!options.forceRefresh) {
+    const cached = await prisma.marketIndicatorCache.findUnique({
+      where: { key: OPPORTUNITY_CACHE_KEY },
+    });
+    if (cached && cached.expiresAt.getTime() > Date.now()) {
+      const payload = cached.payloadJson as unknown as OpportunityRadarResult;
+      return {
+        ...payload,
+        cached: true,
+      };
+    }
+  }
+
+  const ownedAssets = await prisma.asset.findMany({
+    select: { symbol: true },
+  });
+  const ownedSet = new Set(
+    ownedAssets.map((a) => a.symbol.trim().toUpperCase().replace(".SA", "")),
+  );
+
+  const candidates = REFERENCE_OPPORTUNITY_UNIVERSE.filter(
+    (entry) => !ownedSet.has(entry.symbol.toUpperCase()),
+  ).slice(0, 6);
+
+  const evaluated = await Promise.allSettled(
+    candidates.map(async (candidate) => {
+      const [fundRes, searchRes] = await Promise.allSettled([
+        fetchAssetFundamentals(
+          candidate.symbol,
+          candidate.yahooSymbol,
+          candidate.assetClass,
+        ),
+        yahooFinance.search(candidate.yahooSymbol, {
+          quotesCount: 0,
+          newsCount: 3,
+        }),
+      ]);
+
+      const score = fundRes.status === "fulfilled" ? fundRes.value : null;
+      const newsList =
+        searchRes.status === "fulfilled" ? (searchRes.value.news ?? []) : [];
+
+      const positiveArticle = newsList.find((article) => {
+        if (!article.title) return false;
+        return classifyHeadlineDeterministic(article.title).sentiment === "POSITIVO";
+      });
+      const fallbackArticle = positiveArticle ?? newsList[0] ?? null;
+
+      const totalScore = score?.totalScore ?? null;
+      const isStrongOrGood =
+        (totalScore !== null && totalScore >= 60) || Boolean(positiveArticle);
+
+      if (!isStrongOrGood && totalScore === null && !fallbackArticle) {
+        return null;
+      }
+
+      const reasonParts: string[] = [];
+      if (totalScore !== null) {
+        reasonParts.push(`Score quantitativo ${totalScore.toFixed(0)}/100`);
+      }
+      if (score && score.highlights.length > 0) {
+        reasonParts.push(score.highlights[0]);
+      }
+      if (positiveArticle) {
+        reasonParts.push("Notícia recente com viés positivo");
+      }
+
+      const item: OpportunityRadarItem = {
+        symbol: candidate.symbol,
+        name: candidate.name,
+        assetClass: candidate.assetClass,
+        totalScore,
+        magicFormulaScore: score?.magicFormulaScore ?? null,
+        qualityDividendScore: score?.qualityDividendScore ?? null,
+        highlights: score?.highlights ?? [],
+        positiveHeadline: fallbackArticle?.title ?? null,
+        headlineLink: fallbackArticle?.link ?? null,
+        headlinePublisher: fallbackArticle?.publisher ?? null,
+        reason:
+          reasonParts.join(" • ") ||
+          "Ativo líquido fora da carteira atual com acompanhamento fundamentalista.",
+      };
+
+      return item;
+    }),
+  );
+
+  const items = evaluated
+    .filter(
+      (res): res is PromiseFulfilledResult<OpportunityRadarItem | null> =>
+        res.status === "fulfilled",
+    )
+    .map((res) => res.value)
+    .filter((item): item is OpportunityRadarItem => item !== null)
+    .sort((a, b) => (b.totalScore ?? -1) - (a.totalScore ?? -1))
+    .slice(0, 6);
+
+  const payload: OpportunityRadarResult = {
+    generatedAt: new Date().toISOString(),
+    cached: false,
+    disclaimer:
+      "Radar informativo baseado em múltiplos públicos e manchetes recentes de ativos fora da carteira — não constitui recomendação personalizada de compra.",
+    items,
+  };
+
+  await prisma.marketIndicatorCache.upsert({
+    where: { key: OPPORTUNITY_CACHE_KEY },
+    update: {
+      payloadJson: payload as unknown as Prisma.InputJsonValue,
+      expiresAt: new Date(Date.now() + TWELVE_HOURS_MS),
+    },
+    create: {
+      key: OPPORTUNITY_CACHE_KEY,
+      payloadJson: payload as unknown as Prisma.InputJsonValue,
+      expiresAt: new Date(Date.now() + TWELVE_HOURS_MS),
     },
   });
 

@@ -46,6 +46,8 @@ export type FundamentalTier =
 export interface FundamentalScoreResult {
   symbol: string;
   assetClass: AssetClass;
+  valueBrl?: number;
+  weightPct?: number;
   magicFormulaScore: number | null;
   qualityDividendScore: number | null;
   totalScore: number | null;
@@ -127,6 +129,8 @@ export interface PortfolioQuantAnalysis {
   riskFreeRateAnnualPct: number;
   portfolioVolatilityPct: number | null;
   portfolioSharpeRatio: number | null;
+  weightedFundamentalScore: number | null;
+  concentrationAlerts: string[];
   assetRiskMetrics: AssetRiskMetric[];
   fundamentalScores: FundamentalScoreResult[];
   cryptoQuant: CryptoQuantResult;
@@ -663,7 +667,7 @@ function finiteOrNull(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
-async function fetchAssetFundamentals(
+export async function fetchAssetFundamentals(
   symbol: string,
   yahooSymbol: string,
   assetClass: AssetClass,
@@ -865,22 +869,57 @@ export async function analyzePortfolioQuant(): Promise<PortfolioQuantAnalysis> {
     .slice(0, MAX_FUNDAMENTAL_ASSETS);
 
   const fundamentalResults = await Promise.allSettled(
-    equityCandidates.map((candidate) =>
-      fetchAssetFundamentals(
+    equityCandidates.map(async (candidate) => {
+      const score = await fetchAssetFundamentals(
         candidate.symbol,
         candidate.yahooSymbol as string,
         candidate.assetClass,
-      ),
-    ),
+      );
+      if (!score) return null;
+      const weightPct =
+        totalAssetsBrl > 0
+          ? Number(((candidate.valueBrl / totalAssetsBrl) * 100).toFixed(1))
+          : 0;
+      return {
+        ...score,
+        valueBrl: Number(candidate.valueBrl.toFixed(2)),
+        weightPct,
+      };
+    }),
   );
 
-  const fundamentalScores = fundamentalResults
-    .filter(
-      (res): res is PromiseFulfilledResult<FundamentalScoreResult> =>
-        res.status === "fulfilled" && res.value !== null,
+  const fundamentalScores: FundamentalScoreResult[] = fundamentalResults
+    .flatMap((res) =>
+      res.status === "fulfilled" && res.value !== null ? [res.value] : [],
     )
-    .map((res) => res.value)
     .sort((a, b) => (b.totalScore ?? -1) - (a.totalScore ?? -1));
+
+  let weightedScoreSum = 0;
+  let weightedScoreDenom = 0;
+  const concentrationAlerts: string[] = [];
+
+  for (const item of fundamentalScores) {
+    const val = item.valueBrl ?? 0;
+    const weight = item.weightPct ?? 0;
+    if (item.totalScore !== null && val > 0) {
+      weightedScoreSum += item.totalScore * val;
+      weightedScoreDenom += val;
+    }
+    if (item.tier === "WEAK" && weight >= 10) {
+      concentrationAlerts.push(
+        `${item.symbol} possui score fundamentalista fraco (${item.totalScore?.toFixed(0)}/100), mas representa ${weight.toFixed(1)}% da carteira.`,
+      );
+    } else if (weight >= 25) {
+      concentrationAlerts.push(
+        `${item.symbol} concentra ${weight.toFixed(1)}% da carteira — avalie diluir em novos aportes para reduzir risco específico.`,
+      );
+    }
+  }
+
+  const weightedFundamentalScore =
+    weightedScoreDenom > 0
+      ? Number((weightedScoreSum / weightedScoreDenom).toFixed(1))
+      : null;
 
   // Crypto inverse-volatility + bands
   const cryptoPositions: CryptoPositionQuantInput[] = valuedAssets
@@ -916,6 +955,8 @@ export async function analyzePortfolioQuant(): Promise<PortfolioQuantAnalysis> {
       weightedSharpeDenom > 0
         ? Number((weightedSharpeSum / weightedSharpeDenom).toFixed(2))
         : null,
+    weightedFundamentalScore,
+    concentrationAlerts,
     assetRiskMetrics,
     fundamentalScores,
     cryptoQuant,

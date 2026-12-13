@@ -8,7 +8,6 @@ import {
   ArrowUpDown,
   CheckCircle2,
   LayoutDashboard,
-  LineChart,
   LogOut,
   Menu,
   Moon,
@@ -45,7 +44,6 @@ const NAV_ITEMS = [
   { href: "/gastos", label: "Fluxo & Gastos", icon: ArrowUpDown },
   { href: "/transacoes", label: "Transações", icon: ArrowLeftRight },
   { href: "/investimentos", label: "Investimentos", icon: PieChart },
-  { href: "/analise-cripto", label: "Análise Cripto", icon: LineChart },
   { href: "/regras", label: "Regras & Ajustes", icon: SlidersHorizontal },
 ] as const;
 
@@ -54,7 +52,7 @@ const MOBILE_BOTTOM_NAV = [
   { href: "/gastos", label: "Fluxo", icon: ArrowUpDown },
   { href: "/transacoes", label: "Extrato", icon: ArrowLeftRight },
   { href: "/investimentos", label: "Carteira", icon: PieChart },
-  { href: "/analise-cripto", label: "Cripto", icon: LineChart },
+  { href: "/regras", label: "Ajustes", icon: SlidersHorizontal },
 ] as const;
 
 export function DashboardShell({
