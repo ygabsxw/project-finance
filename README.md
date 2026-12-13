@@ -1,34 +1,66 @@
 # Personal Finance & Wealth Hub
 
-Aplicação web pessoal (PWA) para consolidação financeira, explicação automática de transações, análise de gastos, carteira de investimentos e recomendações práticas — construída para operar com **custo zero** usando Next.js (App Router), Supabase, Prisma, Vercel Hobby e GitHub Actions.
+Aplicação web pessoal (PWA) para consolidação financeira, categorização inteligente de transações, controle de fluxo de caixa e análise quantitativa de investimentos (Renda Fixa, Ações BR, FIIs, Exterior e Cripto) — projetada para operar com **custo zero** usando Next.js (App Router), Supabase, Prisma, Vercel Hobby e GitHub Actions.
+
+---
+
+## Principais Recursos
+
+- **Visão Geral & CFO Pessoal (IA):** patrimônio consolidado em BRL/USD, evolução patrimonial, metas de alocação, fechamento mensal automático e auditoria de gastos recorrentes (*vazamentos silenciosos*).
+- **Fluxo & Gastos:** receitas vs. despesas sem duplicidade de transferências internas, faturas de cartão e separação por titularidade (**Meu Dinheiro**, **Benefícios/VR** e **Terceiros/Adicional**).
+- **Investimentos & Mercado Cripto (4 Abas):**
+  - **Visão Geral & Alocação:** simulador de aporte mensal (*"Onde investir hoje"* sem vendas), volatilidade/Sharpe, sugestões de alocação com IA e metas por classe.
+  - **Renda Fixa:** taxas oficiais do **Tesouro Direto** e **BCB (Selic/IPCA)**, comparador líquido com tabela regressiva de IR (`CDB/Tesouro` vs. `LCI/LCA` vs. `IPCA+`) e cenários macro.
+  - **Ações, FIIs & Exterior:** scoring fundamentalista (*Fórmula Mágica & Qualidade*) com fallback da `brapi.dev` para B3, motor quantitativo próprio para **ETFs** (taxa adm., Sharpe/Volatilidade 12m e liquidez), radar de notícias (Yahoo + Google News BR) e radar de oportunidades fora da carteira.
+  - **Cripto:** análise de ciclos (Múltiplo de Mayer, Fear & Greed, MVRV/NUPL), bandas `±5%` com reserva em stablecoin e scoring quantitativo cripto.
+- **Chat com a Carteira:** assistente via Vercel AI SDK com *tool calling* sobre consultas reais ao PostgreSQL e fallback automático multi-provedor (`Gemini → Groq → OpenRouter`).
 
 ---
 
 ## Arquitetura & Segurança
 
-- **Single-Tenant Privado:** cadastro público desabilitado no Supabase Auth; acesso bloqueado no `middleware.ts` e nas Server Actions via `requireAuthorizedUser()` comparando `ALLOWED_USER_EMAIL`.
-- **Banco Blindado (RLS):** Row Level Security ativado em todas as tabelas do PostgreSQL (`prisma/migrations/00000000000001_enable_rls`) sem acesso para `anon` ou `authenticated`.
-- **APIs Protegidas:** `/api/cron/sync` e `/api/webhook/shortcut` validam Bearer tokens em tempo constante (`crypto.timingSafeEqual`) e esquemas estritos com **Zod**.
+- **Single-Tenant Privado:** cadastro público desabilitado no Supabase Auth; acesso bloqueado no `middleware.ts` e nas Server Actions via `requireAuthorizedUser()` validando `ALLOWED_USER_EMAIL`.
+- **Banco Blindado (RLS):** Row Level Security ativado em todas as tabelas do PostgreSQL (`prisma/migrations/00000000000001_enable_rls`) sem permissões para `anon` ou `authenticated`.
+- **APIs Protegidas:** `/api/cron/sync` e `/api/webhook/shortcut` validam Bearer tokens em tempo constante (`crypto.timingSafeEqual`) e payloads validados estritamente com **Zod**.
+- **Sanitização antes da IA (`src/lib/ai/sanitizer.ts`):** remove CPF, conta/agência, chaves Pix, e-mail e nomes completos antes de enviar qualquer contexto para APIs externas de IA.
+- **Isolamento de Segredos:** apenas `NEXT_PUBLIC_SUPABASE_URL` e `NEXT_PUBLIC_SUPABASE_ANON_KEY` são expostas ao cliente; todas as chaves de API e tokens operam estritamente no servidor.
 - **Hardening HTTP:** headers `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy` e `Permissions-Policy` aplicados em `next.config.ts`.
 
 ---
 
-## Como Gerar as Chaves Gratuitas
+## Frequência de Atualização Automática & Cache
+
+| Fluxo / Fonte | Frequência / TTL | Como Funciona |
+| :--- | :--- | :--- |
+| **Sincronização Principal** (Open Finance, Binance, Cotações e Snapshot) | **A cada 6 horas** (`0 */6 * * *` UTC) | GitHub Actions dispara `POST /api/cron/sync` (também executável manualmente pela UI ou *Run workflow*). |
+| **Apple Pay & Notificações Bancárias** | **Tempo real** (por evento) | App Atalhos (iOS) envia `POST /api/webhook/shortcut` imediatamente após compras por aproximação ou notificações. |
+| **Indicadores Macro & Tesouro** (Selic, IPCA, Tesouro Direto, US T-Bill `^IRX`) | **24 horas** (cache em banco) | Persistido em `MarketIndicatorCache` para evitar chamadas redundantes e respeitar limites de API. |
+| **Indicadores Cripto On-Chain** (Mayer 200d, Fear & Greed, MVRV/NUPL) | **24 horas** (cache em banco) | Atualizado via Binance, Yahoo Finance, Alternative.me e BGeometrics. |
+| **Radares de Oportunidades** (Tradicional e Cripto) | **24 horas** (cache em banco) | Cache em `MarketIndicatorCache`, com botão de atualização manual na tela. |
+| **Radar de Notícias da Carteira** (Yahoo + Google News BR) | **6 horas** (cache em banco) | Cache em `MarketIndicatorCache`, com botão de atualização manual na tela. |
+| **Cotações Rápidas & Câmbio USD/BRL** | **60 segundos** (memória) | Cache curto em memória durante consultas ativas (`AwesomeAPI`, `brapi.dev`, `yahoo-finance2`). |
+| **Auditoria de Vazamentos & Resumo Mensal** | **7 dias / Mensal** | Persistidos no PostgreSQL (`MarketIndicatorCache` / `MonthlyInsight`), com recálculo sob demanda. |
+
+---
+
+## Como Configurar as Chaves Gratuitas
+
+Consulte o template [`.env.example`](.env.example) para a lista completa de variáveis:
 
 1. **Supabase (PostgreSQL + Auth):**
    - Crie um projeto em [supabase.com](https://supabase.com).
    - Em **Authentication → Sign In / Providers**, desative **Allow new users to sign up** e crie seu usuário manualmente em **Authentication → Users**.
-   - Copie `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `DATABASE_URL` (porta `6543` com `?pgbouncer=true`) e `DIRECT_URL` (porta `5432`).
-2. **Meu Pluggy (Open Finance Brasil — Itaú, Inter, XP, etc.):**
-   - Crie uma conta gratuita no **Meu Pluggy** (`meu.pluggy.ai`).
-   - Conecte suas instituições via Open Finance e copie `PLUGGY_CLIENT_ID`, `PLUGGY_CLIENT_SECRET` e os IDs em `PLUGGY_ITEM_IDS` (separados por vírgula).
-3. **Binance (Cripto — Read-Only):**
-   - No painel da Binance → **Gerenciamento de API**, crie uma chave com **somente leitura (Enable Reading)** ativada e **trading/saques desabilitados**.
-   - Preencha `BINANCE_API_KEY` e `BINANCE_API_SECRET`.
-4. **Brapi.dev (Cotações B3):**
-   - Crie uma conta gratuita em [brapi.dev](https://brapi.dev) e preencha `BRAPI_TOKEN` (caso ausente ou limite atingido, `yahoo-finance2` entra como fallback automático).
-5. **Segredos de Cron & Webhook:**
-   - Gere dois tokens aleatórios fortes no terminal:
+   - Preencha `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `DATABASE_URL` (pooler porta `6543` com `?pgbouncer=true`), `DIRECT_URL` (porta `5432`) e `ALLOWED_USER_EMAIL`.
+2. **Open Finance (Meu Pluggy):**
+   - Conecte suas instituições no [Meu Pluggy](https://meu.pluggy.ai) e preencha `PLUGGY_CLIENT_ID`, `PLUGGY_CLIENT_SECRET` e `PLUGGY_ITEM_IDS` (IDs separados por vírgula).
+3. **Binance (Cripto — Somente Leitura):**
+   - Crie uma API Key com permissão **estritamente Read-Only (Enable Reading)**, mantendo trading e saques desativados, e preencha `BINANCE_API_KEY` e `BINANCE_API_SECRET`.
+4. **Brapi.dev (Cotações e Fallback B3):**
+   - Crie uma conta gratuita em [brapi.dev](https://brapi.dev) e preencha `BRAPI_TOKEN`.
+5. **Provedores de IA (Free Tier / Fallback):**
+   - Preencha `GEMINI_API_KEY` (Google AI Studio), `GROQ_API_KEY` (Groq) e/ou `OPENROUTER_API_KEY` (OpenRouter). Sem chaves configuradas, os motores quantitativos continuam funcionando normalmente em TypeScript determinístico.
+6. **Segredos de Cron & Webhook:**
+   - Gere dois tokens aleatórios fortes:
      ```bash
      openssl rand -hex 32
      ```
@@ -38,7 +70,7 @@ Aplicação web pessoal (PWA) para consolidação financeira, explicação autom
 
 ## Uso Local
 
-1. Copie o template de ambiente (nunca versione `.env.local`):
+1. Copie o template de ambiente (nunca versione `.env` ou `.env.local`):
    ```bash
    cp .env.example .env.local
    ```
@@ -65,28 +97,27 @@ Aplicação web pessoal (PWA) para consolidação financeira, explicação autom
 1. **Vercel (Hobby):**
    - Importe o repositório e configure todas as variáveis do `.env.example` em **Project Settings → Environment Variables** (nunca exponha segredos com prefixo `NEXT_PUBLIC_`).
 2. **GitHub Actions (`.github/workflows/sync.yml`):**
-   - No repositório do GitHub, acesse **Settings → Secrets and variables → Actions** e crie:
+   - No repositório do GitHub, acesse **Settings → Secrets and variables → Actions** e cadastre:
      - `APP_URL`: URL pública do seu deploy na Vercel (ex.: `https://seu-projeto.vercel.app`)
      - `CRON_SECRET`: exatamente o mesmo valor de `CRON_SECRET` configurado na Vercel
-   - O workflow dispara `POST /api/cron/sync` automaticamente a cada 6 horas (`0 */6 * * *`) ou sob demanda via *Run workflow*.
 
 ---
 
-## Apple Pay & Atalhos (`/api/webhook/shortcut`)
+## Automação iOS / Apple Pay (`/api/webhook/shortcut`)
 
-Para registrar automaticamente compras por aproximação do **Cartão Caixa (Adicional)** e do **Cartão Flash (VA)**:
-- No iPhone, abra **Atalhos → Automação → + → Transação** (selecione o cartão da **Caixa** e o cartão da **Flash** na Carteira Apple).
-- Marque **Executar Imediatamente** e adicione a ação **Obter Conteúdo da URL**:
-  - Método: `POST`
-  - URL: `https://seu-app.vercel.app/api/webhook/shortcut`
-  - Header: `Authorization` = `Bearer <WEBHOOK_SECRET>`
-  - Corpo JSON (aceita números ou strings como `"R$ 45,90"`):
+Para registrar automaticamente gastos feitos via Apple Pay ou notificações bancárias no iPhone:
+- No app **Atalhos → Automação**, crie uma automação por **Transação** (Carteira Apple) ou **Notificação** com **Executar Imediatamente**.
+- Adicione a ação **Obter Conteúdo da URL**:
+  - **Método:** `POST`
+  - **URL:** `https://seu-projeto.vercel.app/api/webhook/shortcut`
+  - **Header:** `Authorization` = `Bearer <WEBHOOK_SECRET>`
+  - **Corpo JSON** (aceita números ou strings formatadas):
     ```json
     {
-      "amount": "[Transação → Valor]",
-      "merchant": "[Transação → Comerciante]",
-      "cardName": "[Transação → Cartão]",
+      "amount": "[Valor]",
+      "merchant": "[Comerciante]",
+      "cardName": "[Nome do Cartão]",
       "paymentMethod": "Apple Pay"
     }
     ```
-  - O backend identifica automaticamente `"Caixa"` (`Cartão Caixa (Adicional)`) e `"Flash"` (`Cartão Flash (VA)`), aplica suas regras de classificação e exibe o badge **Apple Pay** em **Transações** (com botão **Especificar** caso o nome do estabelecimento venha genérico).
+- O backend aplica automaticamente suas regras de classificação e deduplicação.
