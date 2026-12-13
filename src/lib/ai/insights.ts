@@ -22,6 +22,7 @@ const yahooFinance = new YahooFinance({
 
 const SIX_HOURS_MS = 6 * 60 * 60 * 1000;
 const TWELVE_HOURS_MS = 12 * 60 * 60 * 1000;
+const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 const NEWS_TRADFI_CACHE_KEY = "NEWS:PORTFOLIO:TRADFI";
 const NEWS_CRYPTO_CACHE_KEY = "NEWS:PORTFOLIO:CRYPTO";
@@ -735,6 +736,85 @@ function toNewsYahooSymbol(symbol: string, assetClass: AssetClass): string | nul
   return null;
 }
 
+function decodeXmlEntities(input: string): string {
+  return input
+    .replace(/^<!\[CDATA\[([\s\S]*?)\]\]>$/, "$1")
+    .replace(/&amp;/g, "&")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&apos;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .trim();
+}
+
+function extractXmlTag(block: string, tagName: string): string | null {
+  const match = block.match(new RegExp(`<${tagName}[^>]*>([\\s\\S]*?)<\\/${tagName}>`, "i"));
+  return match?.[1] ? decodeXmlEntities(match[1]) : null;
+}
+
+interface RawRadarNewsItem {
+  id: string;
+  title: string;
+  publisher: string;
+  link: string;
+  publishedAt: string;
+}
+
+async function fetchGoogleNewsRssBr(
+  query: string,
+  limit = 3,
+): Promise<RawRadarNewsItem[]> {
+  try {
+    const url = `https://news.google.com/rss/search?q=${encodeURIComponent(query)}&hl=pt-BR&gl=BR&ceid=BR:pt-419`;
+    const response = await fetch(url, {
+      signal: AbortSignal.timeout(4500),
+      headers: {
+        "User-Agent": "Mozilla/5.0 (compatible; WealthHubBot/1.0)",
+      },
+      next: { revalidate: 0 },
+    });
+    if (!response.ok) return [];
+
+    const xml = await response.text();
+    const itemMatches = Array.from(xml.matchAll(/<item>([\s\S]*?)<\/item>/gi)).slice(
+      0,
+      limit,
+    );
+
+    const parsed: RawRadarNewsItem[] = [];
+    for (const match of itemMatches) {
+      const block = match[1];
+      const rawTitle = extractXmlTag(block, "title");
+      const link = extractXmlTag(block, "link");
+      if (!rawTitle || !link) continue;
+
+      const sourceName = extractXmlTag(block, "source");
+      const cleanTitle =
+        sourceName && rawTitle.endsWith(` - ${sourceName}`)
+          ? rawTitle.slice(0, rawTitle.length - sourceName.length - 3).trim()
+          : rawTitle;
+
+      const pubDateRaw = extractXmlTag(block, "pubDate");
+      const parsedDate = pubDateRaw ? new Date(pubDateRaw) : new Date();
+      const publishedAt = Number.isNaN(parsedDate.getTime())
+        ? new Date().toISOString()
+        : parsedDate.toISOString();
+
+      parsed.push({
+        id: extractXmlTag(block, "guid") || link,
+        title: cleanTitle,
+        publisher: sourceName || "Google News BR",
+        link,
+        publishedAt,
+      });
+    }
+    return parsed;
+  } catch {
+    return [];
+  }
+}
+
 async function buildNewsRadarForClasses(params: {
   cacheKey: string;
   assetClasses: AssetClass[];
@@ -765,24 +845,40 @@ async function buildNewsRadarForClasses(params: {
   const rankedTickers = assets
     .map((asset) => ({
       symbol: asset.symbol.toUpperCase(),
+      name: asset.name,
+      assetClass: asset.assetClass,
       yahooSymbol: toNewsYahooSymbol(asset.symbol, asset.assetClass),
       positionValue: Math.abs(
         toNumber(asset.quantity) * toNumber(asset.currentPrice),
       ),
     }))
     .filter(
-      (item): item is { symbol: string; yahooSymbol: string; positionValue: number } =>
-        item.yahooSymbol !== null && item.positionValue > 0,
+      (
+        item,
+      ): item is {
+        symbol: string;
+        name: string;
+        assetClass: AssetClass;
+        yahooSymbol: string;
+        positionValue: number;
+      } => item.yahooSymbol !== null && item.positionValue > 0,
     )
     .sort((a, b) => b.positionValue - a.positionValue);
 
-  const uniqueQueries: Array<{ symbol: string; yahooSymbol: string }> = [];
+  const uniqueQueries: Array<{
+    symbol: string;
+    name: string;
+    assetClass: AssetClass;
+    yahooSymbol: string;
+  }> = [];
   const seenSymbols = new Set<string>();
   for (const candidate of rankedTickers) {
     if (!seenSymbols.has(candidate.yahooSymbol)) {
       seenSymbols.add(candidate.yahooSymbol);
       uniqueQueries.push({
         symbol: candidate.symbol,
+        name: candidate.name,
+        assetClass: candidate.assetClass,
         yahooSymbol: candidate.yahooSymbol,
       });
     }
@@ -801,13 +897,38 @@ async function buildNewsRadarForClasses(params: {
 
   const searchResults = await Promise.allSettled(
     uniqueQueries.map(async (query) => {
-      const res = await yahooFinance.search(query.yahooSymbol, {
-        quotesCount: 0,
-        newsCount: 3,
-      });
+      const isBrazilianAsset =
+        query.assetClass === AssetClass.BR_STOCK ||
+        query.assetClass === AssetClass.FII;
+
+      const [yahooRes, googleBrNews] = await Promise.all([
+        yahooFinance
+          .search(query.yahooSymbol, {
+            quotesCount: 0,
+            newsCount: 3,
+          })
+          .catch(() => null),
+        isBrazilianAsset
+          ? fetchGoogleNewsRssBr(`"${query.symbol}"`, 3)
+          : Promise.resolve<RawRadarNewsItem[]>([]),
+      ]);
+
+      const yahooNews: RawRadarNewsItem[] = (yahooRes?.news ?? [])
+        .filter((article) => Boolean(article.link && article.title))
+        .map((article) => ({
+          id: article.uuid || article.link,
+          title: article.title,
+          publisher: article.publisher || "Yahoo Finance",
+          link: article.link,
+          publishedAt:
+            article.providerPublishTime instanceof Date
+              ? article.providerPublishTime.toISOString()
+              : new Date().toISOString(),
+        }));
+
       return {
         matchedSymbol: query.symbol,
-        news: res.news ?? [],
+        news: [...googleBrNews, ...yahooNews],
       };
     }),
   );
@@ -821,17 +942,13 @@ async function buildNewsRadarForClasses(params: {
       if (dedupedByLink.has(article.link)) continue;
 
       const deterministic = classifyHeadlineDeterministic(article.title);
-      const publishedAt =
-        article.providerPublishTime instanceof Date
-          ? article.providerPublishTime.toISOString()
-          : new Date().toISOString();
 
       dedupedByLink.set(article.link, {
-        id: article.uuid || article.link,
+        id: article.id,
         title: article.title,
-        publisher: article.publisher || "Yahoo Finance",
+        publisher: article.publisher,
         link: article.link,
-        publishedAt,
+        publishedAt: article.publishedAt,
         matchedSymbol: res.value.matchedSymbol,
         sentiment: deterministic.sentiment,
         note: deterministic.note,
@@ -1241,6 +1358,24 @@ const REFERENCE_OPPORTUNITY_UNIVERSE: Array<{
     assetClass: AssetClass.FII,
   },
   {
+    symbol: "MXRF11",
+    yahooSymbol: "MXRF11.SA",
+    name: "Maxi Renda FII",
+    assetClass: AssetClass.FII,
+  },
+  {
+    symbol: "BTLG11",
+    yahooSymbol: "BTLG11.SA",
+    name: "BTG Pactual Logística FII",
+    assetClass: AssetClass.FII,
+  },
+  {
+    symbol: "XPML11",
+    yahooSymbol: "XPML11.SA",
+    name: "XP Malls FII",
+    assetClass: AssetClass.FII,
+  },
+  {
     symbol: "VOO",
     yahooSymbol: "VOO",
     name: "Vanguard S&P 500 ETF",
@@ -1258,11 +1393,23 @@ const REFERENCE_OPPORTUNITY_UNIVERSE: Array<{
     name: "Microsoft Corp.",
     assetClass: AssetClass.US_STOCK,
   },
+  {
+    symbol: "QQQ",
+    yahooSymbol: "QQQ",
+    name: "Invesco QQQ Trust ETF",
+    assetClass: AssetClass.US_STOCK,
+  },
+  {
+    symbol: "AAPL",
+    yahooSymbol: "AAPL",
+    name: "Apple Inc.",
+    assetClass: AssetClass.US_STOCK,
+  },
 ];
 
 /**
  * Evaluates liquid reference equities/FIIs NOT currently held in the user's
- * portfolio, combining quantitative fundamentals and positive recent headlines.
+ * portfolio using quantitative fundamentals (24h cache, balanced up to 12 items).
  */
 export async function fetchOpportunityRadar(
   options: { forceRefresh?: boolean } = {},
@@ -1287,51 +1434,31 @@ export async function fetchOpportunityRadar(
     ownedAssets.map((a) => a.symbol.trim().toUpperCase().replace(".SA", "")),
   );
 
-  const candidates = REFERENCE_OPPORTUNITY_UNIVERSE.filter(
+  const unowned = REFERENCE_OPPORTUNITY_UNIVERSE.filter(
     (entry) => !ownedSet.has(entry.symbol.toUpperCase()),
-  ).slice(0, 6);
+  );
+  const candidates = [
+    ...unowned.filter((e) => e.assetClass === AssetClass.BR_STOCK).slice(0, 4),
+    ...unowned.filter((e) => e.assetClass === AssetClass.FII).slice(0, 4),
+    ...unowned.filter((e) => e.assetClass === AssetClass.US_STOCK).slice(0, 4),
+  ].slice(0, 12);
 
   const evaluated = await Promise.allSettled(
     candidates.map(async (candidate) => {
-      const [fundRes, searchRes] = await Promise.allSettled([
-        fetchAssetFundamentals(
-          candidate.symbol,
-          candidate.yahooSymbol,
-          candidate.assetClass,
-        ),
-        yahooFinance.search(candidate.yahooSymbol, {
-          quotesCount: 0,
-          newsCount: 3,
-        }),
-      ]);
-
-      const score = fundRes.status === "fulfilled" ? fundRes.value : null;
-      const newsList =
-        searchRes.status === "fulfilled" ? (searchRes.value.news ?? []) : [];
-
-      const positiveArticle = newsList.find((article) => {
-        if (!article.title) return false;
-        return classifyHeadlineDeterministic(article.title).sentiment === "POSITIVO";
-      });
-      const fallbackArticle = positiveArticle ?? newsList[0] ?? null;
+      const score = await fetchAssetFundamentals(
+        candidate.symbol,
+        candidate.yahooSymbol,
+        candidate.assetClass,
+      ).catch(() => null);
 
       const totalScore = score?.totalScore ?? null;
-      const isStrongOrGood =
-        (totalScore !== null && totalScore >= 60) || Boolean(positiveArticle);
-
-      if (!isStrongOrGood && totalScore === null && !fallbackArticle) {
+      if (totalScore === null) {
         return null;
       }
 
-      const reasonParts: string[] = [];
-      if (totalScore !== null) {
-        reasonParts.push(`Score quantitativo ${totalScore.toFixed(0)}/100`);
-      }
+      const reasonParts: string[] = [`Score quantitativo ${totalScore.toFixed(0)}/100`];
       if (score && score.highlights.length > 0) {
         reasonParts.push(score.highlights[0]);
-      }
-      if (positiveArticle) {
-        reasonParts.push("Notícia recente com viés positivo");
       }
 
       const item: OpportunityRadarItem = {
@@ -1342,12 +1469,10 @@ export async function fetchOpportunityRadar(
         magicFormulaScore: score?.magicFormulaScore ?? null,
         qualityDividendScore: score?.qualityDividendScore ?? null,
         highlights: score?.highlights ?? [],
-        positiveHeadline: fallbackArticle?.title ?? null,
-        headlineLink: fallbackArticle?.link ?? null,
-        headlinePublisher: fallbackArticle?.publisher ?? null,
-        reason:
-          reasonParts.join(" • ") ||
-          "Ativo líquido fora da carteira atual com acompanhamento fundamentalista.",
+        positiveHeadline: null,
+        headlineLink: null,
+        headlinePublisher: null,
+        reason: reasonParts.join(" • "),
       };
 
       return item;
@@ -1362,13 +1487,13 @@ export async function fetchOpportunityRadar(
     .map((res) => res.value)
     .filter((item): item is OpportunityRadarItem => item !== null)
     .sort((a, b) => (b.totalScore ?? -1) - (a.totalScore ?? -1))
-    .slice(0, 6);
+    .slice(0, 12);
 
   const payload: OpportunityRadarResult = {
     generatedAt: new Date().toISOString(),
     cached: false,
     disclaimer:
-      "Radar informativo baseado em múltiplos públicos e manchetes recentes de ativos fora da carteira — não constitui recomendação personalizada de compra.",
+      "Radar informativo baseado em múltiplos fundamentalistas públicos fora da carteira (cache 24h) — não constitui recomendação personalizada de compra.",
     items,
   };
 
@@ -1376,12 +1501,12 @@ export async function fetchOpportunityRadar(
     where: { key: OPPORTUNITY_CACHE_KEY },
     update: {
       payloadJson: payload as unknown as Prisma.InputJsonValue,
-      expiresAt: new Date(Date.now() + TWELVE_HOURS_MS),
+      expiresAt: new Date(Date.now() + TWENTY_FOUR_HOURS_MS),
     },
     create: {
       key: OPPORTUNITY_CACHE_KEY,
       payloadJson: payload as unknown as Prisma.InputJsonValue,
-      expiresAt: new Date(Date.now() + TWELVE_HOURS_MS),
+      expiresAt: new Date(Date.now() + TWENTY_FOUR_HOURS_MS),
     },
   });
 
@@ -1454,42 +1579,23 @@ export async function fetchCryptoOpportunityRadar(
 
   const candidates = REFERENCE_CRYPTO_UNIVERSE.filter(
     (entry) => !ownedSet.has(entry.symbol),
-  ).slice(0, 5);
+  ).slice(0, 6);
 
   const evaluated = await Promise.allSettled(
     candidates.map(async (candidate) => {
-      const [scoreRes, searchRes] = await Promise.allSettled([
-        fetchCryptoAssetScore(candidate.symbol, candidate.name),
-        yahooFinance.search(`${candidate.symbol}-USD`, {
-          quotesCount: 0,
-          newsCount: 3,
-        }),
-      ]);
-
-      const score = scoreRes.status === "fulfilled" ? scoreRes.value : null;
-      const newsList =
-        searchRes.status === "fulfilled" ? (searchRes.value.news ?? []) : [];
-
-      const positiveArticle = newsList.find((article) => {
-        if (!article.title) return false;
-        return classifyHeadlineDeterministic(article.title).sentiment === "POSITIVO";
-      });
-      const fallbackArticle = positiveArticle ?? newsList[0] ?? null;
+      const score = await fetchCryptoAssetScore(
+        candidate.symbol,
+        candidate.name,
+      ).catch(() => null);
 
       const totalScore = score?.totalScore ?? null;
-      if (totalScore === null && !fallbackArticle) {
+      if (totalScore === null) {
         return null;
       }
 
-      const reasonParts: string[] = [];
-      if (totalScore !== null) {
-        reasonParts.push(`Score Cripto ${totalScore.toFixed(0)}/100`);
-      }
+      const reasonParts: string[] = [`Score Cripto ${totalScore.toFixed(0)}/100`];
       if (score && score.highlights.length > 0) {
         reasonParts.push(score.highlights[0]);
-      }
-      if (positiveArticle) {
-        reasonParts.push("Manchete recente positiva");
       }
 
       const item: CryptoOpportunityRadarItem = {
@@ -1501,12 +1607,10 @@ export async function fetchCryptoOpportunityRadar(
         sharpeRatio: score?.sharpeRatio ?? null,
         drawdownFromHighPct: score?.drawdownFromHighPct ?? null,
         highlights: score?.highlights ?? [],
-        positiveHeadline: fallbackArticle?.title ?? null,
-        headlineLink: fallbackArticle?.link ?? null,
-        headlinePublisher: fallbackArticle?.publisher ?? null,
-        reason:
-          reasonParts.join(" • ") ||
-          "Criptoativo líquido fora da carteira atual com acompanhamento quantitativo.",
+        positiveHeadline: null,
+        headlineLink: null,
+        headlinePublisher: null,
+        reason: reasonParts.join(" • "),
       };
 
       return item;
@@ -1518,13 +1622,13 @@ export async function fetchCryptoOpportunityRadar(
       res.status === "fulfilled" && res.value !== null ? [res.value] : [],
     )
     .sort((a, b) => (b.totalScore ?? -1) - (a.totalScore ?? -1))
-    .slice(0, 5);
+    .slice(0, 6);
 
   const payload: CryptoOpportunityRadarResult = {
     generatedAt: new Date().toISOString(),
     cached: false,
     disclaimer:
-      "Radar informativo baseado em tendência (MM200), Sharpe, capitalização e manchetes públicas fora da carteira — não constitui recomendação de compra.",
+      "Radar informativo baseado em tendência (MM200), Sharpe, volatilidade e capitalização fora da carteira (cache 24h) — não constitui recomendação de compra.",
     items,
   };
 
@@ -1532,12 +1636,12 @@ export async function fetchCryptoOpportunityRadar(
     where: { key: CRYPTO_OPPORTUNITY_CACHE_KEY },
     update: {
       payloadJson: payload as unknown as Prisma.InputJsonValue,
-      expiresAt: new Date(Date.now() + TWELVE_HOURS_MS),
+      expiresAt: new Date(Date.now() + TWENTY_FOUR_HOURS_MS),
     },
     create: {
       key: CRYPTO_OPPORTUNITY_CACHE_KEY,
       payloadJson: payload as unknown as Prisma.InputJsonValue,
-      expiresAt: new Date(Date.now() + TWELVE_HOURS_MS),
+      expiresAt: new Date(Date.now() + TWENTY_FOUR_HOURS_MS),
     },
   });
 

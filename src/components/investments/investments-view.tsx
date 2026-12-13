@@ -3,6 +3,7 @@
 import { AssetClass } from "@prisma/client";
 import {
   Check,
+  Coins,
   Loader2,
   Pencil,
   Plus,
@@ -21,6 +22,7 @@ import {
   upsertAssetAction,
 } from "@/actions/investments";
 import { CryptoAnalysisView } from "@/components/crypto/crypto-analysis-view";
+import { FixedIncomePanel } from "@/components/investments/fixed-income-panel";
 import { QuantNewsPanel } from "@/components/investments/quant-news-panel";
 import { useCurrency } from "@/components/providers/currency-provider";
 import { Badge } from "@/components/ui/badge";
@@ -92,7 +94,7 @@ export interface AllocationTargetRow {
   targetPercentage: number;
 }
 
-export type InvestmentsTabKey = "carteira" | "alocacao" | "quant" | "cripto";
+export type InvestmentsTabKey = "visao" | "renda-fixa" | "acoes" | "cripto";
 
 interface InvestmentsViewProps {
   initialTab?: InvestmentsTabKey;
@@ -111,7 +113,7 @@ interface InvestmentsViewProps {
 const ALL_CLASSES = Object.values(AssetClass);
 
 export function InvestmentsView({
-  initialTab = "carteira",
+  initialTab = "visao",
   assets,
   checkingCashBrl,
   targets,
@@ -168,6 +170,7 @@ export function InvestmentsView({
     return initial;
   });
   const [targetMessage, setTargetMessage] = useState<string | null>(null);
+  const [contributionInput, setContributionInput] = useState("2000");
 
   const enrichedAssets = useMemo(() => {
     const withBrl = assets.map((asset) => {
@@ -227,6 +230,73 @@ export function InvestmentsView({
       ALL_CLASSES.reduce((sum, cls) => sum + (Number(targetMap[cls]) || 0), 0),
     [targetMap],
   );
+
+  const contributionPlan = useMemo(() => {
+    const contributionBrl = Math.max(0, Number(contributionInput) || 0);
+    const currentByClass = {} as Record<AssetClass, number>;
+    for (const cls of ALL_CLASSES) {
+      currentByClass[cls] = 0;
+    }
+    currentByClass[AssetClass.CASH] = checkingCashBrl;
+    for (const item of enrichedAssets.items) {
+      currentByClass[item.assetClass] += item.totalBrl;
+    }
+
+    const projectedPortfolioBrl =
+      enrichedAssets.totalPortfolioBrl + contributionBrl;
+
+    const rawRows = ALL_CLASSES.map((cls) => {
+      const currentBrl = currentByClass[cls] ?? 0;
+      const currentPct = currentPercentageByClass[cls] ?? 0;
+      const targetPct = Number(targetMap[cls]) || 0;
+      const idealAfterBrl = (targetPct / 100) * projectedPortfolioBrl;
+      const deficitBrl = Math.max(0, idealAfterBrl - currentBrl);
+
+      return {
+        assetClass: cls,
+        currentBrl,
+        currentPct,
+        targetPct,
+        deficitBrl,
+      };
+    });
+
+    const totalDeficitBrl = rawRows.reduce((s, r) => s + r.deficitBrl, 0);
+
+    const rows = rawRows
+      .map((row) => {
+        const suggestedBrl =
+          contributionBrl > 0 && totalDeficitBrl > 0
+            ? contributionBrl * (row.deficitBrl / totalDeficitBrl)
+            : 0;
+        const shareOfContributionPct =
+          contributionBrl > 0 ? (suggestedBrl / contributionBrl) * 100 : 0;
+        const projectedPct =
+          projectedPortfolioBrl > 0
+            ? ((row.currentBrl + suggestedBrl) / projectedPortfolioBrl) * 100
+            : 0;
+
+        return {
+          ...row,
+          suggestedBrl,
+          shareOfContributionPct,
+          projectedPct,
+        };
+      })
+      .sort((a, b) => b.suggestedBrl - a.suggestedBrl);
+
+    return {
+      contributionBrl,
+      projectedPortfolioBrl,
+      rows,
+    };
+  }, [
+    checkingCashBrl,
+    contributionInput,
+    currentPercentageByClass,
+    enrichedAssets,
+    targetMap,
+  ]);
 
   function openNewAssetModal() {
     setEditingAssetId(undefined);
@@ -524,39 +594,102 @@ export function InvestmentsView({
         className="space-y-6"
       >
         <TabsList className="flex h-auto flex-wrap justify-start">
-          <TabsTrigger value="carteira">Posições & Carteira</TabsTrigger>
-          <TabsTrigger value="alocacao">Alocação & Metas (IA)</TabsTrigger>
-          <TabsTrigger value="quant">Quantitativo & Radar</TabsTrigger>
-          <TabsTrigger value="cripto">Mercado Cripto & Câmbio</TabsTrigger>
+          <TabsTrigger value="visao">Visão Geral &amp; Alocação</TabsTrigger>
+          <TabsTrigger value="renda-fixa">Renda Fixa</TabsTrigger>
+          <TabsTrigger value="acoes">Ações, FIIs &amp; Exterior</TabsTrigger>
+          <TabsTrigger value="cripto">Cripto</TabsTrigger>
         </TabsList>
 
-        <TabsContent value="carteira" className="space-y-4">
-          <Tabs defaultValue="overview" className="space-y-4">
-            <TabsList className="flex h-auto flex-wrap justify-start">
-              <TabsTrigger value="overview">Visão Geral</TabsTrigger>
-              <TabsTrigger value="fixed_income">Renda Fixa</TabsTrigger>
-              <TabsTrigger value="br_equities">Ações & FIIs</TabsTrigger>
-              <TabsTrigger value="us">Exterior</TabsTrigger>
-              <TabsTrigger value="crypto">Cripto</TabsTrigger>
-            </TabsList>
+        <TabsContent value="visao" className="space-y-6">
+          {renderAssetsTable()}
 
-            <TabsContent value="overview">{renderAssetsTable()}</TabsContent>
-            <TabsContent value="fixed_income">
-              {renderAssetsTable([AssetClass.FIXED_INCOME])}
-            </TabsContent>
-            <TabsContent value="br_equities">
-              {renderAssetsTable([AssetClass.BR_STOCK, AssetClass.FII])}
-            </TabsContent>
-            <TabsContent value="us">
-              {renderAssetsTable([AssetClass.US_STOCK])}
-            </TabsContent>
-            <TabsContent value="crypto">
-              {renderAssetsTable([AssetClass.CRYPTO])}
-            </TabsContent>
-          </Tabs>
-        </TabsContent>
+          {/* Monthly Contribution Simulator */}
+          <Card>
+            <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+              <div>
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <Coins className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                  Simulador de Aporte Mensal (&ldquo;Onde investir hoje&rdquo;)
+                </CardTitle>
+                <CardDescription>
+                  Calcula onde alocar o novo aporte em BRL para aproximar sua
+                  carteira das metas sem precisar vender posições nem pagar IR.
+                </CardDescription>
+              </div>
+              <div className="w-full space-y-1 sm:w-52">
+                <label className="text-xs font-medium text-muted-foreground">
+                  Valor do Aporte (BRL)
+                </label>
+                <Input
+                  type="number"
+                  min={0}
+                  step={100}
+                  value={contributionInput}
+                  onChange={(e) => setContributionInput(e.target.value)}
+                />
+              </div>
+            </CardHeader>
 
-        <TabsContent value="alocacao" className="space-y-6">
+            <CardContent className="space-y-3">
+              {Math.abs(targetsSum - 100) > 0.01 ? (
+                <div className="rounded-md border border-amber-500/40 bg-amber-500/5 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+                  Suas metas abaixo somam {targetsSum.toFixed(1)}%. Ajuste para
+                  100% para obter um rebalanceamento exato.
+                </div>
+              ) : null}
+
+              <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+                {contributionPlan.rows.map((row) => {
+                  const hasContribution = row.suggestedBrl >= 1;
+                  return (
+                    <div
+                      key={row.assetClass}
+                      className={cn(
+                        "flex flex-col justify-between gap-2 rounded-lg border p-3.5",
+                        hasContribution
+                          ? "border-emerald-500/40 bg-emerald-500/5"
+                          : "bg-card opacity-85",
+                      )}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-semibold">
+                          {ASSET_CLASS_LABELS[row.assetClass]}
+                        </span>
+                        <Badge
+                          variant={hasContribution ? "default" : "outline"}
+                          className="text-[10px]"
+                        >
+                          {hasContribution
+                            ? `${row.shareOfContributionPct.toFixed(0)}% do aporte`
+                            : "Aguardar"}
+                        </Badge>
+                      </div>
+
+                      <div className="text-lg font-bold text-emerald-600 dark:text-emerald-400">
+                        {formatMoney(row.suggestedBrl, "BRL")}
+                      </div>
+
+                      <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                        <span>
+                          Atual: {row.currentPct.toFixed(1)}% → Pós:{" "}
+                          {row.projectedPct.toFixed(1)}%
+                        </span>
+                        <span>Meta: {row.targetPct.toFixed(0)}%</span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </CardContent>
+          </Card>
+
+          <QuantNewsPanel
+            quantAnalysis={quantAnalysis}
+            newsRadar={newsRadar}
+            opportunityRadar={opportunityRadar}
+            mode="risk_only"
+          />
+
           {/* AI Allocation Advisor Card */}
           <Card className="border-emerald-500/30 bg-emerald-500/5">
             <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
@@ -781,15 +914,27 @@ export function InvestmentsView({
           </Card>
         </TabsContent>
 
-        <TabsContent value="quant" className="space-y-6">
+        <TabsContent value="renda-fixa" className="space-y-6">
+          {renderAssetsTable([AssetClass.FIXED_INCOME])}
+          <FixedIncomePanel indicators={quantAnalysis?.indicators ?? null} />
+        </TabsContent>
+
+        <TabsContent value="acoes" className="space-y-6">
+          {renderAssetsTable([
+            AssetClass.BR_STOCK,
+            AssetClass.FII,
+            AssetClass.US_STOCK,
+          ])}
           <QuantNewsPanel
             quantAnalysis={quantAnalysis}
             newsRadar={newsRadar}
             opportunityRadar={opportunityRadar}
+            mode="equities_only"
           />
         </TabsContent>
 
         <TabsContent value="cripto" className="space-y-6">
+          {renderAssetsTable([AssetClass.CRYPTO])}
           {cryptoInitialHistory ? (
             <CryptoAnalysisView
               initialCards={cryptoCards}

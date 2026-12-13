@@ -1,5 +1,6 @@
 "use client";
 
+import { AssetClass } from "@prisma/client";
 import {
   Activity,
   AlertTriangle,
@@ -49,6 +50,7 @@ interface QuantNewsPanelProps {
   quantAnalysis: PortfolioQuantAnalysis | null;
   newsRadar: PortfolioNewsRadarResult | null;
   opportunityRadar?: OpportunityRadarResult | null;
+  mode?: "risk_only" | "equities_only" | "all";
 }
 
 const TIER_META: Record<
@@ -81,6 +83,7 @@ export function QuantNewsPanel({
   quantAnalysis,
   newsRadar,
   opportunityRadar = null,
+  mode = "all",
 }: QuantNewsPanelProps) {
   const router = useRouter();
   const { formatMoney } = useCurrency();
@@ -88,6 +91,15 @@ export function QuantNewsPanel({
   const [oppPending, startOppTransition] = useTransition();
   const [newsError, setNewsError] = useState<string | null>(null);
   const [oppError, setOppError] = useState<string | null>(null);
+  const [oppClassFilter, setOppClassFilter] = useState<"ALL" | AssetClass>("ALL");
+
+  const showRisk = mode === "all" || mode === "risk_only";
+  const showEquities = mode === "all" || mode === "equities_only";
+
+  const filteredOpportunities =
+    opportunityRadar?.items.filter(
+      (item) => oppClassFilter === "ALL" || item.assetClass === oppClassFilter,
+    ) ?? [];
 
   function handleRefreshNews() {
     setNewsError(null);
@@ -115,8 +127,8 @@ export function QuantNewsPanel({
 
   return (
     <div className="space-y-6">
-      {/* Risk & Sharpe Summary */}
-      <Card>
+      {showRisk ? (
+        <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
             <Activity className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
@@ -230,9 +242,12 @@ export function QuantNewsPanel({
           )}
         </CardContent>
       </Card>
+      ) : null}
 
-      {/* Fundamental Scoring */}
-      <Card>
+      {showEquities ? (
+        <>
+          {/* Fundamental Scoring */}
+          <Card>
         <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
           <div>
             <CardTitle className="flex items-center gap-2 text-base">
@@ -452,8 +467,7 @@ export function QuantNewsPanel({
               Radar de Oportunidades Tradicional (Fora da Carteira)
             </CardTitle>
             <CardDescription>
-              Ações BR, FIIs e ETFs líquidos que você ainda não possui com bom
-              score fundamentalista e/ou manchetes construtivas recentes.
+              Ações BR, FIIs e ETFs/Stocks líquidos fora da carteira ranqueados por múltiplos fundamentalistas (cache 24h).
             </CardDescription>
           </div>
 
@@ -480,57 +494,86 @@ export function QuantNewsPanel({
 
           {opportunityRadar && opportunityRadar.items.length > 0 ? (
             <>
-              <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
-                {opportunityRadar.items.map((opp) => (
-                  <div
-                    key={opp.symbol}
-                    className="flex flex-col justify-between gap-2.5 rounded-lg border p-3.5"
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { key: "ALL", label: "Todos" },
+                    { key: AssetClass.BR_STOCK, label: "Ações BR" },
+                    { key: AssetClass.FII, label: "FIIs" },
+                    { key: AssetClass.US_STOCK, label: "Exterior" },
+                  ] as const
+                ).map((option) => (
+                  <Button
+                    key={option.key}
+                    type="button"
+                    size="sm"
+                    variant={
+                      oppClassFilter === option.key ? "default" : "outline"
+                    }
+                    onClick={() => setOppClassFilter(option.key)}
                   >
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <div>
-                          <span className="font-semibold text-sm">
-                            {opp.symbol}
-                          </span>
-                          <span className="ml-1.5 text-xs text-muted-foreground">
-                            {opp.name}
-                          </span>
-                        </div>
-                        {opp.totalScore !== null ? (
-                          <Badge variant="default" className="text-[10px]">
-                            Score {opp.totalScore.toFixed(0)}
-                          </Badge>
-                        ) : null}
-                      </div>
-
-                      <div className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
-                        {ASSET_CLASS_LABELS[opp.assetClass]} • {opp.reason}
-                      </div>
-
-                      {opp.positiveHeadline ? (
-                        <a
-                          href={opp.headlineLink ?? "#"}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="block rounded bg-muted/50 p-2 text-xs hover:bg-muted"
-                        >
-                          <div className="flex items-start justify-between gap-1.5">
-                            <span className="line-clamp-2 font-medium">
-                              {opp.positiveHeadline}
-                            </span>
-                            <ExternalLink className="mt-0.5 h-3 w-3 shrink-0 text-muted-foreground" />
-                          </div>
-                          {opp.headlinePublisher ? (
-                            <span className="mt-1 block text-[10px] text-muted-foreground">
-                              {opp.headlinePublisher}
-                            </span>
-                          ) : null}
-                        </a>
-                      ) : null}
-                    </div>
-                  </div>
+                    {option.label}
+                  </Button>
                 ))}
               </div>
+
+              {filteredOpportunities.length > 0 ? (
+                <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+                  {filteredOpportunities.map((opp) => (
+                    <div
+                      key={opp.symbol}
+                      className="flex flex-col justify-between gap-2.5 rounded-lg border p-3.5"
+                    >
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div>
+                            <span className="font-semibold text-sm">
+                              {opp.symbol}
+                            </span>
+                            <span className="ml-1.5 text-xs text-muted-foreground">
+                              {opp.name}
+                            </span>
+                          </div>
+                          {opp.totalScore !== null ? (
+                            <Badge variant="default" className="text-[10px]">
+                              Score {opp.totalScore.toFixed(0)}
+                            </Badge>
+                          ) : null}
+                        </div>
+
+                        <div className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                          {ASSET_CLASS_LABELS[opp.assetClass]} • {opp.reason}
+                        </div>
+
+                        {opp.positiveHeadline ? (
+                          <a
+                            href={opp.headlineLink ?? "#"}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="block rounded bg-muted/50 p-2 text-xs hover:bg-muted"
+                          >
+                            <div className="flex items-start justify-between gap-1.5">
+                              <span className="line-clamp-2 font-medium">
+                                {opp.positiveHeadline}
+                              </span>
+                              <ExternalLink className="mt-0.5 h-3 w-3 shrink-0 text-muted-foreground" />
+                            </div>
+                            {opp.headlinePublisher ? (
+                              <span className="mt-1 block text-[10px] text-muted-foreground">
+                                {opp.headlinePublisher}
+                              </span>
+                            ) : null}
+                          </a>
+                        ) : null}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="rounded-lg border border-dashed p-4 text-center text-xs text-muted-foreground">
+                  Nenhuma oportunidade listada para esta classe no momento.
+                </div>
+              )}
               <p className="text-[11px] text-muted-foreground">
                 {opportunityRadar.disclaimer}
               </p>
@@ -543,6 +586,8 @@ export function QuantNewsPanel({
           )}
         </CardContent>
       </Card>
+        </>
+      ) : null}
     </div>
   );
 }

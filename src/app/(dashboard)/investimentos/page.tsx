@@ -18,13 +18,24 @@ import { prisma } from "@/lib/prisma";
 
 export const dynamic = "force-dynamic";
 
-type InvestmentsTabKey = "carteira" | "alocacao" | "quant" | "cripto";
+type InvestmentsTabKey = "visao" | "renda-fixa" | "acoes" | "cripto";
 
 function normalizeTab(tab?: string): InvestmentsTabKey {
-  if (tab === "alocacao" || tab === "quant" || tab === "cripto") {
+  if (
+    tab === "visao" ||
+    tab === "renda-fixa" ||
+    tab === "acoes" ||
+    tab === "cripto"
+  ) {
     return tab;
   }
-  return "carteira";
+  if (tab === "carteira" || tab === "alocacao") {
+    return "visao";
+  }
+  if (tab === "quant") {
+    return "acoes";
+  }
+  return "visao";
 }
 
 export default async function InvestmentsPage({
