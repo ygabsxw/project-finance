@@ -132,7 +132,7 @@ export function PortfolioChatDrawer() {
         <section
           role="dialog"
           aria-label="Chat com a Carteira"
-          className="fixed bottom-36 right-4 z-40 flex h-[min(70vh,540px)] w-[calc(100vw-2rem)] max-w-md flex-col overflow-hidden rounded-2xl border bg-background shadow-2xl lg:bottom-20 lg:right-6"
+          className="fixed inset-0 z-50 flex h-[100dvh] w-full flex-col overflow-hidden bg-background pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] lg:inset-auto lg:bottom-20 lg:right-6 lg:z-40 lg:h-[min(70vh,540px)] lg:w-[calc(100vw-2rem)] lg:max-w-md lg:rounded-2xl lg:border lg:pt-0 lg:pb-0 lg:shadow-2xl"
         >
           <div className="flex items-center justify-between border-b bg-emerald-600 px-4 py-3 text-white">
             <div className="flex items-center gap-2.5">
@@ -273,7 +273,7 @@ export function PortfolioChatDrawer() {
               placeholder="Ex.: Quanto gastei com Delivery este mês?"
               disabled={isLoading}
               maxLength={1500}
-              className="text-sm"
+              className="text-base sm:text-sm"
             />
             <Button
               type="submit"
@@ -293,7 +293,7 @@ export function PortfolioChatDrawer() {
         onClick={() => setOpen((prev) => !prev)}
         aria-label={open ? "Fechar Chat IA" : "Abrir Chat IA"}
         title={open ? "Fechar Chat IA" : "Chat com a Carteira"}
-        className="fixed bottom-20 right-4 z-40 flex h-12 w-12 items-center justify-center rounded-full bg-emerald-600 text-white shadow-lg transition-all hover:scale-105 hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 lg:bottom-6 lg:right-6"
+        className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] right-3.5 z-40 flex h-11 w-11 items-center justify-center rounded-full bg-emerald-600 text-white shadow-lg transition-all hover:scale-105 hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 active:scale-95 lg:bottom-6 lg:right-6 lg:h-12 lg:w-12"
       >
         {open ? <X className="h-5 w-5" /> : <Sparkles className="h-5 w-5" />}
       </button>

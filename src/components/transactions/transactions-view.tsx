@@ -1010,7 +1010,223 @@ export function TransactionsView({
       {/* TanStack Table */}
       <Card>
         <CardContent className="p-0">
-          <div className="overflow-x-auto">
+          {/* Mobile Native Cards */}
+          <div className="divide-y md:hidden">
+            {table.getRowModel().rows.length > 0 ? (
+              table.getRowModel().rows.map((row) => {
+                const tx = row.original;
+                const isIncome = tx.type === TransactionType.INCOME;
+                const isEditing = editingId === tx.id;
+                const needsSpecification = isUnspecifiedPurchase(tx);
+                const method = detectPaymentMethod(
+                  tx.rawDescription,
+                  tx.description,
+                  tx.accountType,
+                );
+
+                return (
+                  <div
+                    key={`m-${tx.id}`}
+                    className={cn(
+                      "space-y-2 p-3.5",
+                      tx.isInternalTransfer && "opacity-75",
+                    )}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1 space-y-1">
+                        {isEditing ? (
+                          <Input
+                            value={editDescription}
+                            onChange={(e) => setEditDescription(e.target.value)}
+                            className="h-8 text-base font-medium sm:text-xs"
+                            aria-label="O que foi a compra"
+                          />
+                        ) : (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-sm font-medium leading-snug">
+                              {tx.description}
+                            </span>
+                            {tx.isInternalTransfer ? (
+                              <Badge variant="outline" className="text-[10px]">
+                                Interna
+                              </Badge>
+                            ) : null}
+                          </div>
+                        )}
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                          <span>{formatDateBr(tx.dateIso)}</span>
+                          <span>•</span>
+                          <span className="truncate">
+                            {tx.institution} · {tx.accountName}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div
+                        className={cn(
+                          "shrink-0 text-right text-sm font-semibold whitespace-nowrap",
+                          tx.isInternalTransfer
+                            ? "text-muted-foreground"
+                            : isIncome
+                              ? "text-emerald-600"
+                              : "text-rose-600",
+                        )}
+                      >
+                        {isIncome ? "+" : "-"}
+                        {formatMoney(tx.amount, tx.currency)}
+                      </div>
+                    </div>
+
+                    {isEditing ? (
+                      <div className="space-y-2">
+                        <Input
+                          value={editCategory}
+                          onChange={(e) => setEditCategory(e.target.value)}
+                          className="h-8 text-base sm:text-xs"
+                          aria-label="Categoria"
+                        />
+                        <Select
+                          value={editRecurrence}
+                          onValueChange={(val) =>
+                            setEditRecurrence(val as RecurrenceType)
+                          }
+                        >
+                          <SelectTrigger className="h-8 text-xs">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {Object.values(RecurrenceType).map((rec) => (
+                              <SelectItem key={rec} value={rec}>
+                                {RECURRENCE_LABELS[rec]}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                        <Input
+                          value={editExplanation}
+                          onChange={(e) => setEditExplanation(e.target.value)}
+                          className="h-8 text-base sm:text-xs"
+                          aria-label="Explicação"
+                        />
+                      </div>
+                    ) : (
+                      <div className="line-clamp-2 rounded-md bg-muted/60 px-2.5 py-1.5 text-xs text-muted-foreground">
+                        {tx.explanation}
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge variant="secondary" className="text-[10px]">
+                          {tx.category}
+                        </Badge>
+                        <Badge
+                          variant={
+                            method.kind === "APPLE_PAY" ? "default" : "outline"
+                          }
+                          className="text-[10px]"
+                        >
+                          {method.label}
+                        </Badge>
+                        <span className="text-[10px] text-muted-foreground">
+                          {RECURRENCE_LABELS[tx.recurrenceType]}
+                        </span>
+                      </div>
+
+                      {isEditing ? (
+                        <div className="flex items-center gap-1">
+                          <Button
+                            type="button"
+                            size="icon"
+                            variant="ghost"
+                            className="h-7 w-7"
+                            disabled={isPending}
+                            onClick={() => saveInlineEdit(tx.id)}
+                            aria-label="Salvar edição"
+                          >
+                            <Check className="h-4 w-4 text-emerald-600" />
+                          </Button>
+                          <Button
+                            type="button"
+                            size="icon"
+                            variant="ghost"
+                            className="h-7 w-7"
+                            onClick={() => setEditingId(null)}
+                            aria-label="Cancelar edição"
+                          >
+                            <X className="h-4 w-4" />
+                          </Button>
+                        </div>
+                      ) : (
+                        <div className="flex items-center gap-0.5">
+                          {needsSpecification ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              className="mr-1 h-7 border-amber-500/40 bg-amber-500/10 px-2 text-[10px] text-amber-600 dark:text-amber-400"
+                              onClick={() => openSpecifyDialog(tx)}
+                            >
+                              <HelpCircle className="mr-1 h-3 w-3" />
+                              Especificar
+                            </Button>
+                          ) : (
+                            <Button
+                              type="button"
+                              size="icon"
+                              variant="ghost"
+                              className="h-7 w-7"
+                              onClick={() => openSpecifyDialog(tx)}
+                              aria-label="Especificar compra"
+                            >
+                              <HelpCircle className="h-3.5 w-3.5 text-blue-500" />
+                            </Button>
+                          )}
+                          <Button
+                            type="button"
+                            size="icon"
+                            variant="ghost"
+                            className="h-7 w-7"
+                            onClick={() => startInlineEdit(tx)}
+                            aria-label="Editar transação"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </Button>
+                          <Button
+                            type="button"
+                            size="icon"
+                            variant="ghost"
+                            className="h-7 w-7"
+                            onClick={() => openRuleDialogFromTx(tx)}
+                            aria-label="Criar regra a partir desta transação"
+                          >
+                            <Sparkles className="h-3.5 w-3.5 text-amber-500" />
+                          </Button>
+                          <Button
+                            type="button"
+                            size="icon"
+                            variant="ghost"
+                            className="h-7 w-7"
+                            disabled={isPending}
+                            onClick={() => handleDeleteTransaction(tx.id)}
+                            aria-label="Excluir lançamento"
+                          >
+                            <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })
+            ) : (
+              <div className="py-10 text-center text-xs text-muted-foreground">
+                Nenhuma transação encontrada para os filtros aplicados.
+              </div>
+            )}
+          </div>
+
+          <div className="hidden overflow-x-auto md:block">
             <Table>
               <TableHeader>
                 {table.getHeaderGroups().map((headerGroup) => (

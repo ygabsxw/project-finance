@@ -207,15 +207,16 @@ export function DashboardShell({
             onClick={() => setMobileOpen(false)}
             aria-hidden="true"
           />
-          <aside className="fixed inset-y-0 left-0 z-50 w-72 border-r bg-background shadow-xl">
+          <aside className="fixed inset-y-0 left-0 z-50 w-72 border-r bg-background pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] shadow-xl">
             {sidebarContent}
           </aside>
         </div>
       ) : null}
 
       <div className="lg:pl-64">
-        <header className="sticky top-0 z-20 flex h-16 items-center justify-between gap-3 border-b bg-background/95 px-4 backdrop-blur supports-[backdrop-filter]:bg-background/80 sm:px-6">
-          <div className="flex items-center gap-2">
+        <header className="sticky top-0 z-20 border-b bg-background/95 pt-[env(safe-area-inset-top)] backdrop-blur supports-[backdrop-filter]:bg-background/80">
+          <div className="flex h-14 items-center justify-between gap-2 px-3 sm:h-16 sm:gap-3 sm:px-6">
+            <div className="flex items-center gap-2">
             <Button
               type="button"
               variant="outline"
@@ -304,9 +305,10 @@ export function DashboardShell({
               </span>
             </Button>
           </div>
+          </div>
         </header>
 
-        <main className="mx-auto max-w-7xl p-4 pb-24 sm:p-6 lg:pb-6">
+        <main className="mx-auto max-w-7xl p-3.5 pb-[calc(5.5rem+env(safe-area-inset-bottom))] sm:p-6 lg:pb-6">
           {children}
         </main>
       </div>
@@ -314,7 +316,7 @@ export function DashboardShell({
       {/* Mobile Bottom Navigation */}
       <nav
         aria-label="Navegação rápida mobile"
-        className="fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t bg-background/95 py-1.5 backdrop-blur supports-[backdrop-filter]:bg-background/85 lg:hidden"
+        className="fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t bg-background/95 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur supports-[backdrop-filter]:bg-background/85 lg:hidden"
       >
         {MOBILE_BOTTOM_NAV.map((item) => {
           const Icon = item.icon;
@@ -328,7 +330,7 @@ export function DashboardShell({
               key={item.href}
               href={item.href}
               className={cn(
-                "flex flex-col items-center gap-0.5 rounded-md px-2 py-1 text-[10px] font-medium transition-colors",
+                "flex min-w-[56px] flex-col items-center gap-0.5 rounded-md px-2 py-1 text-[10px] font-medium transition-transform active:scale-95",
                 isActive
                   ? "text-emerald-600 dark:text-emerald-400"
                   : "text-muted-foreground hover:text-foreground",
@@ -346,7 +348,7 @@ export function DashboardShell({
         <div
           role="status"
           className={cn(
-            "fixed top-20 right-4 z-50 flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-medium shadow-lg",
+            "fixed top-[calc(4.5rem+env(safe-area-inset-top))] right-4 z-50 flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-medium shadow-lg",
             toastMessage.isError
               ? "border-destructive/40 bg-destructive text-destructive-foreground"
               : "border-emerald-500/40 bg-background text-foreground",

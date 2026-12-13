@@ -451,7 +451,100 @@ export function InvestmentsView({
     return (
       <Card>
         <CardContent className="p-0">
-          <div className="overflow-x-auto">
+          {/* Mobile Native Cards */}
+          <div className="divide-y md:hidden">
+            {rows.length > 0 ? (
+              rows.map((asset) => {
+                const isPositive = asset.profitBrl >= 0;
+                return (
+                  <div key={`m-${asset.id}`} className="space-y-2 p-3.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-semibold text-sm">
+                            {asset.symbol}
+                          </span>
+                          <Badge variant="secondary" className="text-[10px]">
+                            {ASSET_CLASS_LABELS[asset.assetClass]}
+                          </Badge>
+                          {asset.isLiquid ? (
+                            <Badge variant="outline" className="text-[10px]">
+                              Liquidez
+                            </Badge>
+                          ) : null}
+                        </div>
+                        <p className="truncate text-xs text-muted-foreground">
+                          {asset.name}
+                        </p>
+                      </div>
+
+                      <div className="shrink-0 text-right">
+                        <div className="text-sm font-semibold">
+                          {formatMoney(asset.totalBrl, "BRL")}
+                        </div>
+                        <div
+                          className={cn(
+                            "text-[11px] font-medium",
+                            isPositive ? "text-emerald-600" : "text-rose-600",
+                          )}
+                        >
+                          {isPositive ? "+" : ""}
+                          {formatMoney(asset.profitBrl, "BRL")} (
+                          {isPositive ? "+" : ""}
+                          {formatPercent(asset.profitPct)})
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <span>{asset.institution}</span>
+                        <span>•</span>
+                        <span>
+                          Qtd.:{" "}
+                          {asset.quantity.toLocaleString("pt-BR", {
+                            maximumFractionDigits: 4,
+                          })}
+                        </span>
+                        <span>•</span>
+                        <span>{formatPercent(asset.weightPct)}</span>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1">
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="ghost"
+                          className="h-7 w-7"
+                          onClick={() => openEditAssetModal(asset)}
+                          aria-label="Editar ativo"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="ghost"
+                          className="h-7 w-7"
+                          disabled={isPending}
+                          onClick={() => handleDeleteAsset(asset.id)}
+                          aria-label="Excluir ativo"
+                        >
+                          <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })
+            ) : (
+              <div className="py-10 text-center text-xs text-muted-foreground">
+                Nenhum ativo cadastrado nesta categoria.
+              </div>
+            )}
+          </div>
+
+          <div className="hidden overflow-x-auto md:block">
             <Table>
               <TableHeader>
                 <TableRow>
@@ -607,11 +700,19 @@ export function InvestmentsView({
         onValueChange={(v) => setActiveTab(v as InvestmentsTabKey)}
         className="space-y-6"
       >
-        <TabsList className="flex h-auto flex-wrap justify-start">
-          <TabsTrigger value="visao">Visão Geral &amp; Alocação</TabsTrigger>
-          <TabsTrigger value="renda-fixa">Renda Fixa</TabsTrigger>
-          <TabsTrigger value="acoes">Ações, FIIs &amp; Exterior</TabsTrigger>
-          <TabsTrigger value="cripto">Cripto</TabsTrigger>
+        <TabsList className="no-scrollbar flex h-auto w-full flex-nowrap justify-start overflow-x-auto sm:flex-wrap">
+          <TabsTrigger value="visao" className="shrink-0">
+            Visão Geral &amp; Alocação
+          </TabsTrigger>
+          <TabsTrigger value="renda-fixa" className="shrink-0">
+            Renda Fixa
+          </TabsTrigger>
+          <TabsTrigger value="acoes" className="shrink-0">
+            Ações, FIIs &amp; Exterior
+          </TabsTrigger>
+          <TabsTrigger value="cripto" className="shrink-0">
+            Cripto
+          </TabsTrigger>
         </TabsList>
 
         <TabsContent value="visao" className="space-y-6">
