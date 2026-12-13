@@ -49,7 +49,9 @@ export function QuickTransactionDialog({
   const [type, setType] = useState<TransactionType>(TransactionType.EXPENSE);
   const [accountId, setAccountId] = useState(accounts[0]?.id ?? "");
   const [amount, setAmount] = useState("");
-  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [date, setDate] = useState(() =>
+    new Date().toLocaleDateString("en-CA"),
+  );
   const [description, setDescription] = useState("");
   const [category, setCategory] = useState("");
 
@@ -117,13 +119,13 @@ export function QuickTransactionDialog({
           ) : null}
 
           <div className="grid gap-3 sm:grid-cols-2">
-            <div className="space-y-1">
+            <div className="min-w-0 space-y-1">
               <label className="text-xs font-medium">Tipo</label>
               <Select
                 value={type}
                 onValueChange={(v) => setType(v as TransactionType)}
               >
-                <SelectTrigger>
+                <SelectTrigger className="w-full min-w-0">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -133,10 +135,10 @@ export function QuickTransactionDialog({
               </Select>
             </div>
 
-            <div className="space-y-1">
+            <div className="min-w-0 space-y-1">
               <label className="text-xs font-medium">Conta / Cartão</label>
               <Select value={accountId} onValueChange={setAccountId}>
-                <SelectTrigger>
+                <SelectTrigger className="w-full min-w-0">
                   <SelectValue placeholder="Selecione a conta" />
                 </SelectTrigger>
                 <SelectContent>

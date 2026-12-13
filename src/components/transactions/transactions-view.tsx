@@ -338,13 +338,21 @@ export function TransactionsView({
     const day = new Date(tx.dateIso).getUTCDate();
     const min = Math.max(0, tx.amount * 0.95);
     const max = tx.amount * 1.05;
-    const firstToken =
-      tx.rawDescription.split(/\s+/).find((t) => t.length >= 4) ?? "";
+    const rawWithoutTag = tx.rawDescription.replace(/^\[[^\]]*\]\s*/, "").trim();
+    const keywordCandidate =
+      tx.description.trim() &&
+      tx.description.trim().toLowerCase() !== "compra não especificada"
+        ? tx.description.trim()
+        : rawWithoutTag;
+    const cleanKeyword = keywordCandidate
+      .replace(/[.*+?^${}()|[\]\\]/g, "")
+      .trim()
+      .slice(0, 40);
 
     setRuleSourceTx(tx);
-    setRuleName(`Regra: ${tx.description.slice(0, 40)}`);
+    setRuleName(tx.description.slice(0, 45));
     setRuleInstitution(tx.institution);
-    setRuleKeyword(firstToken);
+    setRuleKeyword(cleanKeyword);
     setRuleMinAmount(min.toFixed(2));
     setRuleMaxAmount(max.toFixed(2));
     setRuleDayStart(String(Math.max(1, day - 2)));

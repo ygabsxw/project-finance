@@ -217,7 +217,16 @@ export function CryptoAnalysisView({
         <div className="mt-2.5 text-base font-bold">
           {formatAxisOrTooltipPrice(cardPrice, cardCurrency)}
         </div>
-        <div className="text-[11px] text-muted-foreground">{card.subtitle}</div>
+        {card.kind === "CRYPTO" ? (
+          <div className="text-xs font-medium text-muted-foreground">
+            {cardCurrency === "USD"
+              ? formatAxisOrTooltipPrice(card.priceBrl, "BRL")
+              : formatAxisOrTooltipPrice(card.price, "USD")}
+          </div>
+        ) : null}
+        <div className="mt-0.5 text-[11px] text-muted-foreground">
+          {card.subtitle}
+        </div>
       </button>
     );
   }
@@ -275,10 +284,22 @@ export function CryptoAnalysisView({
                 {history.changePct.toFixed(2)}% ({selectedTimeframe === "MAX" ? "Desde sempre" : selectedTimeframe})
               </Badge>
             </div>
-            <CardDescription className="flex flex-wrap items-center gap-4 text-xs sm:text-sm">
+            <CardDescription className="flex flex-wrap items-center gap-3 text-xs sm:text-sm">
               <span className="text-lg font-bold text-foreground">
                 {formatAxisOrTooltipPrice(displayCurrent, chartDisplayCurrency)}
               </span>
+              {selectedCard?.kind === "CRYPTO" ? (
+                <span className="text-sm font-medium text-muted-foreground">
+                  (
+                  {chartDisplayCurrency === "USD"
+                    ? formatAxisOrTooltipPrice(
+                        history.currentPrice * usdBrlRate,
+                        "BRL",
+                      )
+                    : formatAxisOrTooltipPrice(history.currentPrice, "USD")}
+                  )
+                </span>
+              ) : null}
               <span>
                 Máxima:{" "}
                 <strong className="text-foreground">
