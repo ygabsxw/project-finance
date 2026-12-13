@@ -2,17 +2,18 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useState, useTransition, type ReactNode } from "react";
+import { useEffect, useState, useTransition, type ReactNode } from "react";
 import {
   ArrowLeftRight,
   ArrowUpDown,
-  CreditCard,
+  CheckCircle2,
   LayoutDashboard,
   LineChart,
   LogOut,
   Menu,
   Moon,
   PieChart,
+  Plus,
   RefreshCw,
   ShieldCheck,
   SlidersHorizontal,
@@ -25,6 +26,10 @@ import { triggerManualSyncAction } from "@/actions/sync";
 import { PortfolioChatDrawer } from "@/components/chat/portfolio-chat-drawer";
 import { useCurrency } from "@/components/providers/currency-provider";
 import { useTheme } from "@/components/providers/theme-provider";
+import {
+  QuickTransactionDialog,
+  type QuickTransactionAccount,
+} from "@/components/transactions/quick-transaction-dialog";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import packageJson from "../../../package.json";
@@ -32,22 +37,31 @@ import packageJson from "../../../package.json";
 interface DashboardShellProps {
   userEmail: string;
   lastSyncIso: string | null;
+  quickAccounts?: QuickTransactionAccount[];
   children: ReactNode;
 }
 
 const NAV_ITEMS = [
-  { href: "/", label: "Dashboard", icon: LayoutDashboard },
-  { href: "/gastos", label: "Gastos & Cartões", icon: CreditCard },
-  { href: "/fluxo", label: "Fluxo de Caixa", icon: ArrowUpDown },
+  { href: "/", label: "Visão Geral", icon: LayoutDashboard },
+  { href: "/gastos", label: "Fluxo & Gastos", icon: ArrowUpDown },
   { href: "/transacoes", label: "Transações", icon: ArrowLeftRight },
   { href: "/investimentos", label: "Investimentos", icon: PieChart },
   { href: "/analise-cripto", label: "Análise Cripto", icon: LineChart },
   { href: "/regras", label: "Regras & Orçamentos", icon: SlidersHorizontal },
 ] as const;
 
+const MOBILE_BOTTOM_NAV = [
+  { href: "/", label: "Início", icon: LayoutDashboard },
+  { href: "/gastos", label: "Fluxo", icon: ArrowUpDown },
+  { href: "/transacoes", label: "Extrato", icon: ArrowLeftRight },
+  { href: "/investimentos", label: "Carteira", icon: PieChart },
+  { href: "/analise-cripto", label: "Cripto", icon: LineChart },
+] as const;
+
 export function DashboardShell({
   userEmail,
   lastSyncIso,
+  quickAccounts = [],
   children,
 }: DashboardShellProps) {
   const pathname = usePathname();
@@ -56,22 +70,36 @@ export function DashboardShell({
   const { theme, toggleTheme } = useTheme();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
-  const [syncMessage, setSyncMessage] = useState<string | null>(null);
+  const [quickTxOpen, setQuickTxOpen] = useState(false);
+  const [toastMessage, setToastMessage] = useState<{
+    text: string;
+    isError?: boolean;
+  } | null>(null);
   const [isSyncing, startSyncTransition] = useTransition();
 
+  useEffect(() => {
+    if (!toastMessage) return;
+    const timer = setTimeout(() => setToastMessage(null), 4000);
+    return () => clearTimeout(timer);
+  }, [toastMessage]);
+
   function handleSync() {
-    setSyncMessage(null);
+    setToastMessage(null);
     startSyncTransition(async () => {
       try {
         const result = await triggerManualSyncAction();
-        setSyncMessage(
-          result.updated > 0
-            ? `Sincronizado (${result.updated} atualizações)`
-            : "Sincronizado",
-        );
+        setToastMessage({
+          text:
+            result.updated > 0
+              ? `Sincronizado (${result.updated} atualizações)`
+              : "Sincronizado com sucesso",
+        });
         router.refresh();
       } catch {
-        setSyncMessage("Falha ao sincronizar");
+        setToastMessage({
+          text: "Falha ao sincronizar",
+          isError: true,
+        });
       }
     });
   }
@@ -207,13 +235,7 @@ export function DashboardShell({
             </span>
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-3">
-            {syncMessage ? (
-              <span className="hidden text-xs text-muted-foreground md:inline">
-                {syncMessage}
-              </span>
-            ) : null}
-
+          <div className="flex items-center gap-2 sm:gap-2.5">
             <div
               className="inline-flex rounded-lg border bg-muted p-0.5"
               role="group"
@@ -264,6 +286,16 @@ export function DashboardShell({
             <Button
               type="button"
               size="sm"
+              variant="default"
+              onClick={() => setQuickTxOpen(true)}
+            >
+              <Plus className="h-4 w-4 sm:mr-1.5" />
+              <span className="hidden sm:inline">Lançamento</span>
+            </Button>
+
+            <Button
+              type="button"
+              size="sm"
               variant="outline"
               onClick={() => setChatOpen(true)}
             >
@@ -288,8 +320,63 @@ export function DashboardShell({
           </div>
         </header>
 
-        <main className="mx-auto max-w-7xl p-4 sm:p-6">{children}</main>
+        <main className="mx-auto max-w-7xl p-4 pb-24 sm:p-6 lg:pb-6">
+          {children}
+        </main>
       </div>
+
+      {/* Mobile Bottom Navigation */}
+      <nav
+        aria-label="Navegação rápida mobile"
+        className="fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t bg-background/95 py-1.5 backdrop-blur supports-[backdrop-filter]:bg-background/85 lg:hidden"
+      >
+        {MOBILE_BOTTOM_NAV.map((item) => {
+          const Icon = item.icon;
+          const isActive =
+            item.href === "/"
+              ? pathname === "/"
+              : pathname.startsWith(item.href);
+
+          return (
+            <Link
+              key={item.href}
+              href={item.href}
+              className={cn(
+                "flex flex-col items-center gap-0.5 rounded-md px-2 py-1 text-[10px] font-medium transition-colors",
+                isActive
+                  ? "text-emerald-600 dark:text-emerald-400"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <Icon className="h-4 w-4" />
+              <span>{item.label}</span>
+            </Link>
+          );
+        })}
+      </nav>
+
+      {/* Toast Feedback Banner */}
+      {toastMessage ? (
+        <div
+          role="status"
+          className={cn(
+            "fixed bottom-20 right-4 z-50 flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-medium shadow-lg lg:bottom-5",
+            toastMessage.isError
+              ? "border-destructive/40 bg-destructive text-destructive-foreground"
+              : "border-emerald-500/40 bg-background text-foreground",
+          )}
+        >
+          <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" />
+          <span>{toastMessage.text}</span>
+        </div>
+      ) : null}
+
+      <QuickTransactionDialog
+        open={quickTxOpen}
+        onOpenChange={setQuickTxOpen}
+        accounts={quickAccounts}
+        onSuccess={(text) => setToastMessage({ text })}
+      />
 
       <PortfolioChatDrawer open={chatOpen} onClose={() => setChatOpen(false)} />
     </div>

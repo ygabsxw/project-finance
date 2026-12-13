@@ -5,17 +5,13 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState, useTransition } from "react";
 import {
-  AlertTriangle,
   ArrowDownRight,
   ArrowRight,
   ArrowUpRight,
-  CheckCircle2,
-  Info,
   Landmark,
   Pencil,
   PiggyBank,
   Plus,
-  ShieldAlert,
   TrendingUp,
   Wallet,
 } from "lucide-react";
@@ -70,7 +66,6 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type {
   EmergencyFundSummary,
   Recommendation,
-  RecommendationSeverity,
 } from "@/lib/engines/advisor";
 import type { SilentLeakAuditResult } from "@/lib/ai/insights";
 import type { AllMarketIndicators } from "@/lib/integrations/macro-onchain";
@@ -137,39 +132,6 @@ const CHART_COLORS = [
   "#ec4899",
   "#06b6d4",
 ];
-
-function getSeverityMeta(severity: RecommendationSeverity) {
-  switch (severity) {
-    case "critical":
-      return {
-        label: "Crítico",
-        variant: "destructive" as const,
-        icon: ShieldAlert,
-        borderClass: "border-destructive/40 bg-destructive/5",
-      };
-    case "warning":
-      return {
-        label: "Atenção",
-        variant: "secondary" as const,
-        icon: AlertTriangle,
-        borderClass: "border-amber-500/40 bg-amber-500/5",
-      };
-    case "success":
-      return {
-        label: "Saudável",
-        variant: "secondary" as const,
-        icon: CheckCircle2,
-        borderClass: "border-emerald-500/40 bg-emerald-500/5",
-      };
-    default:
-      return {
-        label: "Sugestão",
-        variant: "outline" as const,
-        icon: Info,
-        borderClass: "border-blue-500/30 bg-blue-500/5",
-      };
-  }
-}
 
 export function DashboardView({
   kpis,
@@ -426,7 +388,7 @@ export function DashboardView({
           </Card>
         </Link>
 
-        <Link href="/fluxo" className="block group">
+        <Link href="/gastos" className="block group">
           <Card className="h-full transition-all group-hover:border-primary/60 group-hover:shadow-sm">
             <CardHeader className="flex flex-row items-center justify-between pb-2">
               <CardDescription>Receitas do Mês</CardDescription>
@@ -437,7 +399,7 @@ export function DashboardView({
                 {formatMoney(kpis.monthlyIncomeBrl)}
               </div>
               <p className="mt-1 text-xs text-muted-foreground">
-                Ver Fluxo de Caixa completo →
+                Ver Fluxo & Gastos completos →
               </p>
             </CardContent>
           </Card>
@@ -454,13 +416,13 @@ export function DashboardView({
                 {formatMoney(kpis.monthlyExpenseBrl)}
               </div>
               <p className="mt-1 text-xs text-muted-foreground">
-                Ver Gastos & Cartões completos →
+                Ver Fluxo & Gastos completos →
               </p>
             </CardContent>
           </Card>
         </Link>
 
-        <Link href="/fluxo" className="block group">
+        <Link href="/gastos" className="block group">
           <Card className="h-full transition-all group-hover:border-primary/60 group-hover:shadow-sm">
             <CardHeader className="flex flex-row items-center justify-between pb-2">
               <CardDescription>Taxa de Poupança</CardDescription>
@@ -471,7 +433,7 @@ export function DashboardView({
                 {formatPercent(kpis.savingsRatePct)}
               </div>
               <p className="mt-1 text-xs text-muted-foreground">
-                Saldo retido • Ver Fluxo de Caixa →
+                Saldo retido • Ver Fluxo & Gastos →
               </p>
             </CardContent>
           </Card>
@@ -617,7 +579,7 @@ export function DashboardView({
               </CardDescription>
             </div>
             <Button asChild size="sm" variant="ghost">
-              <Link href="/fluxo">
+              <Link href="/gastos">
                 Detalhar
                 <ArrowRight className="ml-1 h-3.5 w-3.5" />
               </Link>
@@ -671,102 +633,88 @@ export function DashboardView({
             Conta Manual
           </Button>
         </CardHeader>
-        <CardContent>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {accounts.map((acc) => (
-              <div
-                key={acc.id}
-                className="flex items-center justify-between gap-3 rounded-lg border p-3"
-              >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5">
-                    <span className="truncate text-sm font-medium">
-                      {acc.institution}
-                    </span>
-                    <Badge variant="outline" className="text-[10px]">
-                      {acc.sourceLabel}
-                    </Badge>
-                  </div>
-                  <div className="truncate text-xs text-muted-foreground">
-                    {acc.name} • {ACCOUNT_TYPE_LABELS[acc.type]}
-                  </div>
+        <CardContent className="space-y-5">
+          {[
+            {
+              title: "Contas & Corretoras (BRL)",
+              items: accounts.filter(
+                (acc) =>
+                  acc.type !== AccountType.CREDIT_CARD &&
+                  acc.currency !== "USD",
+              ),
+            },
+            {
+              title: "Contas Globais & Cripto (USD)",
+              items: accounts.filter(
+                (acc) =>
+                  acc.type !== AccountType.CREDIT_CARD &&
+                  acc.currency === "USD",
+              ),
+            },
+            {
+              title: "Cartões de Crédito",
+              items: accounts.filter(
+                (acc) => acc.type === AccountType.CREDIT_CARD,
+              ),
+            },
+          ]
+            .filter((group) => group.items.length > 0)
+            .map((group) => (
+              <div key={group.title} className="space-y-2">
+                <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  {group.title}
                 </div>
-
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <span className="text-sm font-semibold">
-                    {formatMoney(acc.balance, acc.currency)}
-                  </span>
-                  {acc.sourceLabel === "Manual" ? (
-                    <Button
-                      type="button"
-                      size="icon"
-                      variant="ghost"
-                      className="h-7 w-7"
-                      onClick={() => openEditAccountModal(acc)}
-                      title="Atualizar saldo"
-                      aria-label="Atualizar saldo"
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {group.items.map((acc) => (
+                    <div
+                      key={acc.id}
+                      className="flex items-center justify-between gap-3 rounded-lg border p-3"
                     >
-                      <Pencil className="h-3.5 w-3.5" />
-                    </Button>
-                  ) : null}
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate text-sm font-medium">
+                            {acc.institution}
+                          </span>
+                          <Badge variant="outline" className="text-[10px]">
+                            {acc.sourceLabel}
+                          </Badge>
+                        </div>
+                        <div className="truncate text-xs text-muted-foreground">
+                          {acc.name} • {ACCOUNT_TYPE_LABELS[acc.type]}
+                        </div>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <span className="text-sm font-semibold">
+                          {formatMoney(acc.balance, acc.currency)}
+                        </span>
+                        {acc.sourceLabel === "Manual" ? (
+                          <Button
+                            type="button"
+                            size="icon"
+                            variant="ghost"
+                            className="h-7 w-7"
+                            onClick={() => openEditAccountModal(acc)}
+                            title="Atualizar saldo"
+                            aria-label="Atualizar saldo"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </Button>
+                        ) : null}
+                      </div>
+                    </div>
+                  ))}
                 </div>
               </div>
             ))}
-          </div>
         </CardContent>
       </Card>
-
-      {/* Recommendations ("O que fazer agora") */}
-      <section className="space-y-3">
-        <div>
-          <h2 className="text-lg font-semibold tracking-tight">
-            O que fazer agora
-          </h2>
-          <p className="text-sm text-muted-foreground">
-            Recomendações determinísticas baseadas nas suas metas, reserva de
-            emergência e tetos de orçamento.
-          </p>
-        </div>
-
-        <div className="grid gap-4 md:grid-cols-2">
-          {recommendations.map((rec) => {
-            const meta = getSeverityMeta(rec.severity);
-            const Icon = meta.icon;
-
-            return (
-              <Card key={rec.id} className={meta.borderClass}>
-                <CardHeader className="pb-2">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <Icon className="h-4 w-4 shrink-0" />
-                      <CardTitle className="text-base">{rec.title}</CardTitle>
-                    </div>
-                    <Badge variant={meta.variant}>{meta.label}</Badge>
-                  </div>
-                </CardHeader>
-                <CardContent className="flex flex-col justify-between gap-4">
-                  <p className="text-sm text-muted-foreground">
-                    {rec.description}
-                  </p>
-                  <div>
-                    <Button asChild size="sm" variant="outline">
-                      <Link href={rec.actionHref}>
-                        {rec.actionLabel}
-                        <ArrowRight className="ml-1.5 h-3.5 w-3.5" />
-                      </Link>
-                    </Button>
-                  </div>
-                </CardContent>
-              </Card>
-            );
-          })}
-        </div>
-      </section>
 
       <CfoInsightsSection
         cfoInsight={cfoInsight}
         silentLeakAudit={silentLeakAudit}
         indicators={indicators}
+        recommendations={recommendations}
       />
 
       {/* Manual Account Balance Dialog */}

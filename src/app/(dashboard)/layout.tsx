@@ -25,7 +25,7 @@ export default async function DashboardLayout({
     throw error;
   }
 
-  const [latestSnapshot, latestSyncedAccount] = await Promise.all([
+  const [latestSnapshot, latestSyncedAccount, accounts] = await Promise.all([
     prisma.netWorthSnapshot.findFirst({
       orderBy: { date: "desc" },
       select: { usdBrlRate: true },
@@ -34,6 +34,15 @@ export default async function DashboardLayout({
       where: { lastSyncAt: { not: null } },
       orderBy: { lastSyncAt: "desc" },
       select: { lastSyncAt: true },
+    }),
+    prisma.account.findMany({
+      orderBy: [{ institution: "asc" }, { name: "asc" }],
+      select: {
+        id: true,
+        name: true,
+        institution: true,
+        currency: true,
+      },
     }),
   ]);
 
@@ -46,6 +55,7 @@ export default async function DashboardLayout({
       <DashboardShell
         userEmail={userEmail}
         lastSyncIso={latestSyncedAccount?.lastSyncAt?.toISOString() ?? null}
+        quickAccounts={accounts}
       >
         {children}
       </DashboardShell>

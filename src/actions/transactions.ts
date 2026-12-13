@@ -55,6 +55,7 @@ const createRuleFromTxSchema = z.object({
 
 function revalidateFinanceRoutes() {
   revalidatePath("/");
+  revalidatePath("/gastos");
   revalidatePath("/transacoes");
   revalidatePath("/regras");
 }

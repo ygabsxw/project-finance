@@ -1,4 +1,4 @@
-import { AccountType, TransactionType } from "@prisma/client";
+import { AccountType } from "@prisma/client";
 import { redirect } from "next/navigation";
 import { ExpensesView } from "@/components/expenses/expenses-view";
 import { requireAuthorizedUser, UnauthorizedError } from "@/lib/auth-guard";
@@ -17,14 +17,13 @@ export default async function ExpensesPage() {
     throw error;
   }
 
-  const [creditCards, expenseTransactions, latestSnapshot] = await Promise.all([
+  const [creditCards, flowTransactions, latestSnapshot] = await Promise.all([
     prisma.account.findMany({
       where: { type: AccountType.CREDIT_CARD },
       orderBy: [{ institution: "asc" }, { name: "asc" }],
     }),
     prisma.transaction.findMany({
       where: {
-        type: TransactionType.EXPENSE,
         isInternalTransfer: false,
         category: {
           notIn: [
@@ -63,13 +62,14 @@ export default async function ExpensesPage() {
         name: card.name,
         institution: card.institution,
         balance: toNumber(card.balance),
-        creditLimit: card.creditLimit !== null ? toNumber(card.creditLimit) : null,
+        creditLimit:
+          card.creditLimit !== null ? toNumber(card.creditLimit) : null,
         closingDay: card.closingDay,
         dueDay: card.dueDay,
         currency: card.currency,
         lastSyncIso: card.lastSyncAt?.toISOString() ?? null,
       }))}
-      expenses={expenseTransactions.map((tx) => {
+      transactions={flowTransactions.map((tx) => {
         const rawAmount = Math.abs(toNumber(tx.amount));
         const amountBrl =
           tx.account.currency.toUpperCase() === "USD"
@@ -85,6 +85,7 @@ export default async function ExpensesPage() {
           currency: tx.account.currency,
           dateIso: tx.date.toISOString(),
           amountBrl,
+          type: tx.type,
           category: tx.category,
           description: tx.description,
           rawDescription: tx.rawDescription,
