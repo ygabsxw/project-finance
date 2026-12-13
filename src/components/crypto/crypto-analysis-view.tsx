@@ -22,7 +22,11 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import type { CryptoQuantResult } from "@/lib/engines/quant";
+import type {
+  CryptoOpportunityRadarResult,
+  PortfolioNewsRadarResult,
+} from "@/lib/ai/insights";
+import type { CryptoQuantResult, CryptoScoreResult } from "@/lib/engines/quant";
 import { formatCurrency } from "@/lib/format";
 import type {
   AnalysisAssetId,
@@ -38,6 +42,10 @@ interface CryptoAnalysisViewProps {
   initialHistory: AssetHistoryResponse;
   indicators?: AllMarketIndicators | null;
   cryptoQuant?: CryptoQuantResult | null;
+  cryptoScores?: CryptoScoreResult[];
+  weightedCryptoScore?: number | null;
+  cryptoNewsRadar?: PortfolioNewsRadarResult | null;
+  cryptoOpportunityRadar?: CryptoOpportunityRadarResult | null;
 }
 
 const TIMEFRAMES: Array<{ id: TimeframeId; label: string }> = [
@@ -84,6 +92,10 @@ export function CryptoAnalysisView({
   initialHistory,
   indicators = null,
   cryptoQuant = null,
+  cryptoScores = [],
+  weightedCryptoScore = null,
+  cryptoNewsRadar = null,
+  cryptoOpportunityRadar = null,
 }: CryptoAnalysisViewProps) {
   const { currency: globalCurrency, usdBrlRate } = useCurrency();
   const [mounted, setMounted] = useState(false);
@@ -478,6 +490,10 @@ export function CryptoAnalysisView({
       <CryptoThermometerPanel
         indicators={indicators}
         cryptoQuant={cryptoQuant}
+        cryptoScores={cryptoScores}
+        weightedCryptoScore={weightedCryptoScore}
+        cryptoNewsRadar={cryptoNewsRadar}
+        cryptoOpportunityRadar={cryptoOpportunityRadar}
       />
     </div>
   );

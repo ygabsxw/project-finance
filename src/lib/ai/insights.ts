@@ -10,7 +10,7 @@ import { z } from "zod";
 import { generateStructuredWithFallback } from "@/lib/ai/provider";
 import { sanitizeObjectForAi, sanitizeTextForAi } from "@/lib/ai/sanitizer";
 import { toNumber } from "@/lib/engines/classifier";
-import { fetchAssetFundamentals } from "@/lib/engines/quant";
+import { fetchAssetFundamentals, fetchCryptoAssetScore } from "@/lib/engines/quant";
 import { ASSET_CLASS_LABELS } from "@/lib/format";
 import { getAllMarketIndicators } from "@/lib/integrations/macro-onchain";
 import { fetchUsdBrlRate } from "@/lib/integrations/market-data";
@@ -23,8 +23,10 @@ const yahooFinance = new YahooFinance({
 const SIX_HOURS_MS = 6 * 60 * 60 * 1000;
 const TWELVE_HOURS_MS = 12 * 60 * 60 * 1000;
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
-const NEWS_CACHE_KEY = "NEWS:PORTFOLIO";
+const NEWS_TRADFI_CACHE_KEY = "NEWS:PORTFOLIO:TRADFI";
+const NEWS_CRYPTO_CACHE_KEY = "NEWS:PORTFOLIO:CRYPTO";
 const OPPORTUNITY_CACHE_KEY = "RADAR:OPPORTUNITIES";
+const CRYPTO_OPPORTUNITY_CACHE_KEY = "RADAR:OPPORTUNITIES:CRYPTO";
 export const SILENT_LEAKS_CACHE_KEY = "AUDIT:SILENT_LEAKS";
 
 const STABLECOIN_SYMBOLS = new Set(["USDC", "USDT", "FDUSD", "DAI", "BUSD"]);
@@ -733,16 +735,14 @@ function toNewsYahooSymbol(symbol: string, assetClass: AssetClass): string | nul
   return null;
 }
 
-/**
- * Fetches headlines filtered exclusively by tickers present in the user's portfolio,
- * caches results for 6 hours in MarketIndicatorCache, and tags sentiment.
- */
-export async function fetchPortfolioNewsRadar(
-  options: { forceRefresh?: boolean } = {},
-): Promise<PortfolioNewsRadarResult> {
-  if (!options.forceRefresh) {
+async function buildNewsRadarForClasses(params: {
+  cacheKey: string;
+  assetClasses: AssetClass[];
+  forceRefresh?: boolean;
+}): Promise<PortfolioNewsRadarResult> {
+  if (!params.forceRefresh) {
     const cached = await prisma.marketIndicatorCache.findUnique({
-      where: { key: NEWS_CACHE_KEY },
+      where: { key: params.cacheKey },
     });
     if (cached && cached.expiresAt.getTime() > Date.now()) {
       const payload = cached.payloadJson as unknown as PortfolioNewsRadarResult;
@@ -756,12 +756,7 @@ export async function fetchPortfolioNewsRadar(
   const assets = await prisma.asset.findMany({
     where: {
       assetClass: {
-        in: [
-          AssetClass.BR_STOCK,
-          AssetClass.FII,
-          AssetClass.US_STOCK,
-          AssetClass.CRYPTO,
-        ],
+        in: params.assetClasses,
       },
     },
     orderBy: { symbol: "asc" },
@@ -892,19 +887,45 @@ export async function fetchPortfolioNewsRadar(
   };
 
   await prisma.marketIndicatorCache.upsert({
-    where: { key: NEWS_CACHE_KEY },
+    where: { key: params.cacheKey },
     update: {
       payloadJson: payload as unknown as Prisma.InputJsonValue,
       expiresAt: new Date(Date.now() + SIX_HOURS_MS),
     },
     create: {
-      key: NEWS_CACHE_KEY,
+      key: params.cacheKey,
       payloadJson: payload as unknown as Prisma.InputJsonValue,
       expiresAt: new Date(Date.now() + SIX_HOURS_MS),
     },
   });
 
   return payload;
+}
+
+/**
+ * Fetches headlines exclusively for traditional investments (BR Stocks, FIIs, US Stocks).
+ */
+export async function fetchPortfolioNewsRadar(
+  options: { forceRefresh?: boolean } = {},
+): Promise<PortfolioNewsRadarResult> {
+  return buildNewsRadarForClasses({
+    cacheKey: NEWS_TRADFI_CACHE_KEY,
+    assetClasses: [AssetClass.BR_STOCK, AssetClass.FII, AssetClass.US_STOCK],
+    forceRefresh: options.forceRefresh,
+  });
+}
+
+/**
+ * Fetches headlines exclusively for non-stablecoin crypto holdings in the user's portfolio.
+ */
+export async function fetchCryptoNewsRadar(
+  options: { forceRefresh?: boolean } = {},
+): Promise<PortfolioNewsRadarResult> {
+  return buildNewsRadarForClasses({
+    cacheKey: NEWS_CRYPTO_CACHE_KEY,
+    assetClasses: [AssetClass.CRYPTO],
+    forceRefresh: options.forceRefresh,
+  });
 }
 
 export type RiskProfile = "CONSERVADOR" | "MODERADO" | "ARROJADO";
@@ -1359,6 +1380,162 @@ export async function fetchOpportunityRadar(
     },
     create: {
       key: OPPORTUNITY_CACHE_KEY,
+      payloadJson: payload as unknown as Prisma.InputJsonValue,
+      expiresAt: new Date(Date.now() + TWELVE_HOURS_MS),
+    },
+  });
+
+  return payload;
+}
+
+export interface CryptoOpportunityRadarItem {
+  symbol: string;
+  name: string;
+  totalScore: number | null;
+  mayerMultiple: number | null;
+  annualizedVolatilityPct: number | null;
+  sharpeRatio: number | null;
+  drawdownFromHighPct: number | null;
+  highlights: string[];
+  positiveHeadline: string | null;
+  headlineLink: string | null;
+  headlinePublisher: string | null;
+  reason: string;
+}
+
+export interface CryptoOpportunityRadarResult {
+  generatedAt: string;
+  cached: boolean;
+  disclaimer: string;
+  items: CryptoOpportunityRadarItem[];
+}
+
+const REFERENCE_CRYPTO_UNIVERSE: Array<{
+  symbol: string;
+  name: string;
+}> = [
+  { symbol: "BTC", name: "Bitcoin" },
+  { symbol: "ETH", name: "Ethereum" },
+  { symbol: "SOL", name: "Solana" },
+  { symbol: "LINK", name: "Chainlink" },
+  { symbol: "BNB", name: "BNB" },
+  { symbol: "AVAX", name: "Avalanche" },
+  { symbol: "XRP", name: "XRP" },
+  { symbol: "ADA", name: "Cardano" },
+];
+
+/**
+ * Evaluates liquid cryptocurrencies NOT currently held in the user's portfolio,
+ * combining quantitative crypto scoring and recent positive headlines.
+ */
+export async function fetchCryptoOpportunityRadar(
+  options: { forceRefresh?: boolean } = {},
+): Promise<CryptoOpportunityRadarResult> {
+  if (!options.forceRefresh) {
+    const cached = await prisma.marketIndicatorCache.findUnique({
+      where: { key: CRYPTO_OPPORTUNITY_CACHE_KEY },
+    });
+    if (cached && cached.expiresAt.getTime() > Date.now()) {
+      const payload = cached.payloadJson as unknown as CryptoOpportunityRadarResult;
+      return {
+        ...payload,
+        cached: true,
+      };
+    }
+  }
+
+  const ownedCrypto = await prisma.asset.findMany({
+    where: { assetClass: AssetClass.CRYPTO },
+    select: { symbol: true },
+  });
+  const ownedSet = new Set(
+    ownedCrypto.map((a) => a.symbol.trim().toUpperCase().replace("-USD", "")),
+  );
+
+  const candidates = REFERENCE_CRYPTO_UNIVERSE.filter(
+    (entry) => !ownedSet.has(entry.symbol),
+  ).slice(0, 5);
+
+  const evaluated = await Promise.allSettled(
+    candidates.map(async (candidate) => {
+      const [scoreRes, searchRes] = await Promise.allSettled([
+        fetchCryptoAssetScore(candidate.symbol, candidate.name),
+        yahooFinance.search(`${candidate.symbol}-USD`, {
+          quotesCount: 0,
+          newsCount: 3,
+        }),
+      ]);
+
+      const score = scoreRes.status === "fulfilled" ? scoreRes.value : null;
+      const newsList =
+        searchRes.status === "fulfilled" ? (searchRes.value.news ?? []) : [];
+
+      const positiveArticle = newsList.find((article) => {
+        if (!article.title) return false;
+        return classifyHeadlineDeterministic(article.title).sentiment === "POSITIVO";
+      });
+      const fallbackArticle = positiveArticle ?? newsList[0] ?? null;
+
+      const totalScore = score?.totalScore ?? null;
+      if (totalScore === null && !fallbackArticle) {
+        return null;
+      }
+
+      const reasonParts: string[] = [];
+      if (totalScore !== null) {
+        reasonParts.push(`Score Cripto ${totalScore.toFixed(0)}/100`);
+      }
+      if (score && score.highlights.length > 0) {
+        reasonParts.push(score.highlights[0]);
+      }
+      if (positiveArticle) {
+        reasonParts.push("Manchete recente positiva");
+      }
+
+      const item: CryptoOpportunityRadarItem = {
+        symbol: candidate.symbol,
+        name: score?.name || candidate.name,
+        totalScore,
+        mayerMultiple: score?.mayerMultiple ?? null,
+        annualizedVolatilityPct: score?.annualizedVolatilityPct ?? null,
+        sharpeRatio: score?.sharpeRatio ?? null,
+        drawdownFromHighPct: score?.drawdownFromHighPct ?? null,
+        highlights: score?.highlights ?? [],
+        positiveHeadline: fallbackArticle?.title ?? null,
+        headlineLink: fallbackArticle?.link ?? null,
+        headlinePublisher: fallbackArticle?.publisher ?? null,
+        reason:
+          reasonParts.join(" • ") ||
+          "Criptoativo líquido fora da carteira atual com acompanhamento quantitativo.",
+      };
+
+      return item;
+    }),
+  );
+
+  const items = evaluated
+    .flatMap((res) =>
+      res.status === "fulfilled" && res.value !== null ? [res.value] : [],
+    )
+    .sort((a, b) => (b.totalScore ?? -1) - (a.totalScore ?? -1))
+    .slice(0, 5);
+
+  const payload: CryptoOpportunityRadarResult = {
+    generatedAt: new Date().toISOString(),
+    cached: false,
+    disclaimer:
+      "Radar informativo baseado em tendência (MM200), Sharpe, capitalização e manchetes públicas fora da carteira — não constitui recomendação de compra.",
+    items,
+  };
+
+  await prisma.marketIndicatorCache.upsert({
+    where: { key: CRYPTO_OPPORTUNITY_CACHE_KEY },
+    update: {
+      payloadJson: payload as unknown as Prisma.InputJsonValue,
+      expiresAt: new Date(Date.now() + TWELVE_HOURS_MS),
+    },
+    create: {
+      key: CRYPTO_OPPORTUNITY_CACHE_KEY,
       payloadJson: payload as unknown as Prisma.InputJsonValue,
       expiresAt: new Date(Date.now() + TWELVE_HOURS_MS),
     },

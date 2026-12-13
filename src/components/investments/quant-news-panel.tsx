@@ -365,10 +365,11 @@ export function QuantNewsPanel({
           <div>
             <CardTitle className="flex items-center gap-2 text-base">
               <Newspaper className="h-4 w-4 text-amber-600 dark:text-amber-400" />
-              Radar de Notícias da Carteira
+              Radar de Notícias da Carteira (Tradicional)
             </CardTitle>
             <CardDescription>
-              Manchetes filtradas exclusivamente pelos tickers em carteira
+              Manchetes filtradas exclusivamente pelos seus ativos tradicionais
+              (Ações BR, FIIs e Exterior)
               {newsRadar?.tickersSearched.length
                 ? ` (${newsRadar.tickersSearched.join(", ")})`
                 : ""}
@@ -450,11 +451,11 @@ export function QuantNewsPanel({
           <div>
             <CardTitle className="flex items-center gap-2 text-base">
               <Compass className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-              Radar de Oportunidades (Fora da Carteira)
+              Radar de Oportunidades Tradicional (Fora da Carteira)
             </CardTitle>
             <CardDescription>
-              Ativos líquidos que você ainda não possui com bom score
-              fundamentalista e/ou manchetes construtivas recentes.
+              Ações BR, FIIs e ETFs líquidos que você ainda não possui com bom
+              score fundamentalista e/ou manchetes construtivas recentes.
             </CardDescription>
           </div>
 

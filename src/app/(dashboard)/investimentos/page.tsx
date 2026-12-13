@@ -2,6 +2,8 @@ import { AccountType } from "@prisma/client";
 import { redirect } from "next/navigation";
 import { InvestmentsView } from "@/components/investments/investments-view";
 import {
+  fetchCryptoNewsRadar,
+  fetchCryptoOpportunityRadar,
   fetchOpportunityRadar,
   fetchPortfolioNewsRadar,
 } from "@/lib/ai/insights";
@@ -50,6 +52,8 @@ export default async function InvestmentsPage({
     quantAnalysis,
     newsRadar,
     opportunityRadar,
+    cryptoNewsRadar,
+    cryptoOpportunityRadar,
     cryptoOverview,
     btcInitialHistory,
   ] = await Promise.all([
@@ -68,6 +72,8 @@ export default async function InvestmentsPage({
     analyzePortfolioQuant().catch(() => null),
     fetchPortfolioNewsRadar().catch(() => null),
     fetchOpportunityRadar().catch(() => null),
+    fetchCryptoNewsRadar().catch(() => null),
+    fetchCryptoOpportunityRadar().catch(() => null),
     fetchMarketOverview().catch(() => ({ cards: [], usdBrlRate: 5.7 })),
     fetchAssetHistory("BTC", "1D").catch(() => null),
   ]);
@@ -104,6 +110,8 @@ export default async function InvestmentsPage({
       quantAnalysis={quantAnalysis}
       newsRadar={newsRadar}
       opportunityRadar={opportunityRadar}
+      cryptoNewsRadar={cryptoNewsRadar}
+      cryptoOpportunityRadar={cryptoOpportunityRadar}
       cryptoCards={cryptoOverview.cards}
       cryptoInitialHistory={btcInitialHistory}
     />

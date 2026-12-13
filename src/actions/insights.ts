@@ -3,6 +3,8 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import {
+  fetchCryptoNewsRadar,
+  fetchCryptoOpportunityRadar,
   fetchOpportunityRadar,
   fetchPortfolioNewsRadar,
   generateMonthlyCfoInsight,
@@ -109,6 +111,28 @@ export async function refreshOpportunityRadarAction(input?: unknown) {
   await requireAuthorizedUser();
   const parsed = newsRadarInputSchema.parse(input);
   const result = await fetchOpportunityRadar({
+    forceRefresh: parsed?.forceRefresh ?? true,
+  });
+
+  revalidatePath("/investimentos");
+  return result;
+}
+
+export async function refreshCryptoNewsRadarAction(input?: unknown) {
+  await requireAuthorizedUser();
+  const parsed = newsRadarInputSchema.parse(input);
+  const result = await fetchCryptoNewsRadar({
+    forceRefresh: parsed?.forceRefresh ?? true,
+  });
+
+  revalidatePath("/investimentos");
+  return result;
+}
+
+export async function refreshCryptoOpportunityRadarAction(input?: unknown) {
+  await requireAuthorizedUser();
+  const parsed = newsRadarInputSchema.parse(input);
+  const result = await fetchCryptoOpportunityRadar({
     forceRefresh: parsed?.forceRefresh ?? true,
   });
 

@@ -62,6 +62,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ASSET_CLASS_LABELS, formatPercent } from "@/lib/format";
 import type {
   AllocationSuggestionResult,
+  CryptoOpportunityRadarResult,
   OpportunityRadarResult,
   PortfolioNewsRadarResult,
   RiskProfile,
@@ -101,6 +102,8 @@ interface InvestmentsViewProps {
   quantAnalysis?: PortfolioQuantAnalysis | null;
   newsRadar?: PortfolioNewsRadarResult | null;
   opportunityRadar?: OpportunityRadarResult | null;
+  cryptoNewsRadar?: PortfolioNewsRadarResult | null;
+  cryptoOpportunityRadar?: CryptoOpportunityRadarResult | null;
   cryptoCards?: MarketOverviewCard[];
   cryptoInitialHistory?: AssetHistoryResponse | null;
 }
@@ -115,6 +118,8 @@ export function InvestmentsView({
   quantAnalysis = null,
   newsRadar = null,
   opportunityRadar = null,
+  cryptoNewsRadar = null,
+  cryptoOpportunityRadar = null,
   cryptoCards = [],
   cryptoInitialHistory = null,
 }: InvestmentsViewProps) {
@@ -791,6 +796,10 @@ export function InvestmentsView({
               initialHistory={cryptoInitialHistory}
               indicators={quantAnalysis?.indicators ?? null}
               cryptoQuant={quantAnalysis?.cryptoQuant ?? null}
+              cryptoScores={quantAnalysis?.cryptoScores ?? []}
+              weightedCryptoScore={quantAnalysis?.weightedCryptoScore ?? null}
+              cryptoNewsRadar={cryptoNewsRadar}
+              cryptoOpportunityRadar={cryptoOpportunityRadar}
             />
           ) : (
             <Card>

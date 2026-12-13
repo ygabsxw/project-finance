@@ -123,6 +123,31 @@ export interface AssetRiskMetric {
   sharpeRatio: number | null;
 }
 
+export interface CryptoScoreInput {
+  symbol: string;
+  name: string;
+  closes: number[];
+  marketCapUsd: number | null;
+  fiftyTwoWeekHigh: number | null;
+  riskFreeRateAnnual?: number;
+}
+
+export interface CryptoScoreResult {
+  symbol: string;
+  name: string;
+  valueBrl?: number;
+  valueUsd?: number;
+  weightPct?: number;
+  totalScore: number | null;
+  tier: FundamentalTier;
+  mayerMultiple: number | null;
+  annualizedVolatilityPct: number | null;
+  sharpeRatio: number | null;
+  drawdownFromHighPct: number | null;
+  marketCapUsd: number | null;
+  highlights: string[];
+}
+
 export interface PortfolioQuantAnalysis {
   generatedAt: string;
   usdBrlRate: number;
@@ -130,9 +155,11 @@ export interface PortfolioQuantAnalysis {
   portfolioVolatilityPct: number | null;
   portfolioSharpeRatio: number | null;
   weightedFundamentalScore: number | null;
+  weightedCryptoScore: number | null;
   concentrationAlerts: string[];
   assetRiskMetrics: AssetRiskMetric[];
   fundamentalScores: FundamentalScoreResult[];
+  cryptoScores: CryptoScoreResult[];
   cryptoQuant: CryptoQuantResult;
   indicators: AllMarketIndicators | null;
 }
@@ -667,6 +694,172 @@ function finiteOrNull(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
+/**
+ * Quantitative scoring for cryptocurrencies combining long-term trend (Mayer Multiple),
+ * 365-day Sharpe & volatility, market-cap liquidity, and drawdown from 52w high.
+ */
+export function computeCryptoScore(input: CryptoScoreInput): CryptoScoreResult {
+  const highlights: string[] = [];
+  const parts: number[] = [];
+
+  const closes = input.closes;
+  const currentPrice = closes.length > 0 ? closes[closes.length - 1] : null;
+  const vol = computeAnnualizedVolatility(closes, 365);
+  const sharpe = computeSharpeRatio(
+    closes,
+    input.riskFreeRateAnnual ?? DEFAULT_RISK_FREE_RATE_ANNUAL,
+    365,
+  );
+
+  let mayerMultiple: number | null = null;
+  if (closes.length >= 150 && currentPrice !== null && currentPrice > 0) {
+    const window = closes.slice(-200);
+    const sma = window.reduce((sum, v) => sum + v, 0) / window.length;
+    if (sma > 0) {
+      mayerMultiple = currentPrice / sma;
+      if (mayerMultiple < 0.85) {
+        parts.push(92);
+        highlights.push(`Zona de desconto (Mayer ${mayerMultiple.toFixed(2)})`);
+      } else if (mayerMultiple <= 1.5) {
+        parts.push(78);
+        highlights.push(`Tendência saudável (Mayer ${mayerMultiple.toFixed(2)})`);
+      } else if (mayerMultiple <= 2.2) {
+        parts.push(50);
+        highlights.push(`Esticado frente à MM200 (Mayer ${mayerMultiple.toFixed(2)})`);
+      } else {
+        parts.push(25);
+        highlights.push(`Superaquecimento (Mayer ${mayerMultiple.toFixed(2)})`);
+      }
+    }
+  }
+
+  if (sharpe !== null) {
+    // Sharpe -0.5 -> 25, 0 -> 45, 1.0 -> 78, 1.8 -> 100
+    const sharpeScore = clamp(45 + sharpe * 33, 10, 100);
+    parts.push(sharpeScore);
+    if (sharpe >= 0.8) {
+      highlights.push(`Bom retorno/risco (Sharpe ${sharpe.toFixed(2)})`);
+    } else if (sharpe < -0.3) {
+      highlights.push(`Sharpe pressionado (${sharpe.toFixed(2)})`);
+    }
+  }
+
+  if (vol !== null) {
+    // Crypto annual vol: 45% -> 85 pts, 80% -> 60 pts, 130% -> 25 pts
+    const volPct = vol * 100;
+    parts.push(clamp(115 - volPct * 0.68, 15, 95));
+  }
+
+  if (input.marketCapUsd !== null && input.marketCapUsd > 0) {
+    let capScore = 40;
+    if (input.marketCapUsd >= 50_000_000_000) {
+      capScore = 95;
+      highlights.push("Alta liquidez e capitalização ($50B+)");
+    } else if (input.marketCapUsd >= 10_000_000_000) {
+      capScore = 80;
+    } else if (input.marketCapUsd >= 1_000_000_000) {
+      capScore = 62;
+    }
+    parts.push(capScore);
+  }
+
+  let drawdownFromHighPct: number | null = null;
+  if (
+    input.fiftyTwoWeekHigh !== null &&
+    input.fiftyTwoWeekHigh > 0 &&
+    currentPrice !== null &&
+    currentPrice > 0
+  ) {
+    drawdownFromHighPct =
+      ((currentPrice - input.fiftyTwoWeekHigh) / input.fiftyTwoWeekHigh) * 100;
+    // Healthy pullback (-15% to -45%) -> good asymmetric entry if liquid; extreme crash (>70%) -> lower
+    if (drawdownFromHighPct <= -15 && drawdownFromHighPct >= -45) {
+      parts.push(80);
+    } else if (drawdownFromHighPct > -15) {
+      parts.push(65);
+    } else {
+      parts.push(40);
+    }
+  }
+
+  const totalScore =
+    parts.length > 0
+      ? Number(
+          (parts.reduce((sum, v) => sum + v, 0) / parts.length).toFixed(1),
+        )
+      : null;
+
+  let tier: FundamentalTier = "INSUFFICIENT_DATA";
+  if (totalScore !== null) {
+    if (totalScore >= 70) {
+      tier = "STRONG";
+    } else if (totalScore >= 45) {
+      tier = "NEUTRAL";
+    } else {
+      tier = "WEAK";
+    }
+  }
+
+  return {
+    symbol: input.symbol,
+    name: input.name,
+    totalScore,
+    tier,
+    mayerMultiple:
+      mayerMultiple !== null ? Number(mayerMultiple.toFixed(2)) : null,
+    annualizedVolatilityPct:
+      vol !== null ? Number((vol * 100).toFixed(1)) : null,
+    sharpeRatio: sharpe !== null ? Number(sharpe.toFixed(2)) : null,
+    drawdownFromHighPct:
+      drawdownFromHighPct !== null
+        ? Number(drawdownFromHighPct.toFixed(1))
+        : null,
+    marketCapUsd: input.marketCapUsd,
+    highlights: highlights.slice(0, 3),
+  };
+}
+
+/**
+ * Fetches 220-day daily closes + quote metadata from Yahoo Finance for a crypto ticker
+ * (e.g. "BTC" -> "BTC-USD") and computes its quantitative score.
+ */
+export async function fetchCryptoAssetScore(
+  symbol: string,
+  name: string,
+  riskFreeRateAnnual = DEFAULT_RISK_FREE_RATE_ANNUAL,
+): Promise<CryptoScoreResult | null> {
+  const clean = symbol.trim().toUpperCase();
+  if (!clean || STABLECOIN_SYMBOLS.has(clean)) {
+    return null;
+  }
+  const yahooSymbol = clean.endsWith("-USD") ? clean : `${clean}-USD`;
+
+  try {
+    const [closes, quote] = await Promise.all([
+      fetchYahooDailyCloses(yahooSymbol, 220),
+      yahooFinance.quote(yahooSymbol).catch(() => null),
+    ]);
+
+    if (closes.length < 10 && !quote) {
+      return null;
+    }
+
+    const marketCapUsd = finiteOrNull(quote?.marketCap);
+    const fiftyTwoWeekHigh = finiteOrNull(quote?.fiftyTwoWeekHigh);
+
+    return computeCryptoScore({
+      symbol: clean.replace("-USD", ""),
+      name: quote?.shortName || quote?.longName || name,
+      closes,
+      marketCapUsd,
+      fiftyTwoWeekHigh,
+      riskFreeRateAnnual,
+    });
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchAssetFundamentals(
   symbol: string,
   yahooSymbol: string,
@@ -943,6 +1136,58 @@ export async function analyzePortfolioQuant(): Promise<PortfolioQuantAnalysis> {
     indicators,
   });
 
+  // Quantitative scoring for volatile crypto holdings
+  const volatileCryptoAssets = valuedAssets.filter(
+    (a) =>
+      a.assetClass === AssetClass.CRYPTO &&
+      !STABLECOIN_SYMBOLS.has(a.symbol.trim().toUpperCase()),
+  );
+  const totalCryptoBrl = valuedAssets
+    .filter((a) => a.assetClass === AssetClass.CRYPTO)
+    .reduce((sum, a) => sum + a.valueBrl, 0);
+
+  const cryptoScoreResults = await Promise.allSettled(
+    volatileCryptoAssets.map(async (asset) => {
+      const score = await fetchCryptoAssetScore(
+        asset.symbol,
+        asset.name,
+        selicAnnual,
+      );
+      if (!score) return null;
+      const weightPct =
+        totalCryptoBrl > 0
+          ? Number(((asset.valueBrl / totalCryptoBrl) * 100).toFixed(1))
+          : 0;
+      return {
+        ...score,
+        name: asset.name,
+        valueBrl: Number(asset.valueBrl.toFixed(2)),
+        valueUsd: Number(asset.valueUsd.toFixed(2)),
+        weightPct,
+      } satisfies CryptoScoreResult;
+    }),
+  );
+
+  const cryptoScores: CryptoScoreResult[] = cryptoScoreResults
+    .flatMap((res) =>
+      res.status === "fulfilled" && res.value !== null ? [res.value] : [],
+    )
+    .sort((a, b) => (b.totalScore ?? -1) - (a.totalScore ?? -1));
+
+  let weightedCryptoSum = 0;
+  let weightedCryptoDenom = 0;
+  for (const item of cryptoScores) {
+    const val = item.valueBrl ?? 0;
+    if (item.totalScore !== null && val > 0) {
+      weightedCryptoSum += item.totalScore * val;
+      weightedCryptoDenom += val;
+    }
+  }
+  const weightedCryptoScore =
+    weightedCryptoDenom > 0
+      ? Number((weightedCryptoSum / weightedCryptoDenom).toFixed(1))
+      : null;
+
   return {
     generatedAt: new Date().toISOString(),
     usdBrlRate: Number(usdBrlRate.toFixed(2)),
@@ -956,9 +1201,11 @@ export async function analyzePortfolioQuant(): Promise<PortfolioQuantAnalysis> {
         ? Number((weightedSharpeSum / weightedSharpeDenom).toFixed(2))
         : null,
     weightedFundamentalScore,
+    weightedCryptoScore,
     concentrationAlerts,
     assetRiskMetrics,
     fundamentalScores,
+    cryptoScores,
     cryptoQuant,
     indicators,
   };
