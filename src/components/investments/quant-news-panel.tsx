@@ -305,7 +305,15 @@ export function QuantNewsPanel({
                     return (
                       <TableRow key={score.symbol}>
                         <TableCell className="font-semibold">
-                          {score.symbol}
+                          <span>{score.symbol}</span>
+                          {score.scoringModel === "ETF_QUANT" ? (
+                            <Badge
+                              variant="outline"
+                              className="ml-1.5 text-[10px]"
+                            >
+                              ETF
+                            </Badge>
+                          ) : null}
                         </TableCell>
                         <TableCell className="text-right text-xs">
                           <div className="font-medium">

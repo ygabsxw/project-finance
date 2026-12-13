@@ -26,7 +26,8 @@ const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 const NEWS_TRADFI_CACHE_KEY = "NEWS:PORTFOLIO:TRADFI";
 const NEWS_CRYPTO_CACHE_KEY = "NEWS:PORTFOLIO:CRYPTO";
-const OPPORTUNITY_CACHE_KEY = "RADAR:OPPORTUNITIES";
+const OPPORTUNITY_CACHE_KEY = "RADAR:OPPORTUNITIES:V3";
+const MIN_OPPORTUNITY_SCORE = 50;
 const CRYPTO_OPPORTUNITY_CACHE_KEY = "RADAR:OPPORTUNITIES:CRYPTO";
 export const SILENT_LEAKS_CACHE_KEY = "AUDIT:SILENT_LEAKS";
 
@@ -1346,6 +1347,12 @@ const REFERENCE_OPPORTUNITY_UNIVERSE: Array<{
     assetClass: AssetClass.BR_STOCK,
   },
   {
+    symbol: "BBSE3",
+    yahooSymbol: "BBSE3.SA",
+    name: "BB Seguridade",
+    assetClass: AssetClass.BR_STOCK,
+  },
+  {
     symbol: "HGLG11",
     yahooSymbol: "HGLG11.SA",
     name: "CSHG Logística FII",
@@ -1376,6 +1383,30 @@ const REFERENCE_OPPORTUNITY_UNIVERSE: Array<{
     assetClass: AssetClass.FII,
   },
   {
+    symbol: "MSFT",
+    yahooSymbol: "MSFT",
+    name: "Microsoft Corp.",
+    assetClass: AssetClass.US_STOCK,
+  },
+  {
+    symbol: "AAPL",
+    yahooSymbol: "AAPL",
+    name: "Apple Inc.",
+    assetClass: AssetClass.US_STOCK,
+  },
+  {
+    symbol: "GOOGL",
+    yahooSymbol: "GOOGL",
+    name: "Alphabet Inc.",
+    assetClass: AssetClass.US_STOCK,
+  },
+  {
+    symbol: "META",
+    yahooSymbol: "META",
+    name: "Meta Platforms Inc.",
+    assetClass: AssetClass.US_STOCK,
+  },
+  {
     symbol: "VOO",
     yahooSymbol: "VOO",
     name: "Vanguard S&P 500 ETF",
@@ -1388,28 +1419,22 @@ const REFERENCE_OPPORTUNITY_UNIVERSE: Array<{
     assetClass: AssetClass.US_STOCK,
   },
   {
-    symbol: "MSFT",
-    yahooSymbol: "MSFT",
-    name: "Microsoft Corp.",
+    symbol: "V",
+    yahooSymbol: "V",
+    name: "Visa Inc.",
     assetClass: AssetClass.US_STOCK,
   },
   {
-    symbol: "QQQ",
-    yahooSymbol: "QQQ",
-    name: "Invesco QQQ Trust ETF",
-    assetClass: AssetClass.US_STOCK,
-  },
-  {
-    symbol: "AAPL",
-    yahooSymbol: "AAPL",
-    name: "Apple Inc.",
+    symbol: "JPM",
+    yahooSymbol: "JPM",
+    name: "JPMorgan Chase & Co.",
     assetClass: AssetClass.US_STOCK,
   },
 ];
 
 /**
  * Evaluates liquid reference equities/FIIs NOT currently held in the user's
- * portfolio using quantitative fundamentals (24h cache, balanced up to 12 items).
+ * portfolio using quantitative fundamentals (24h cache, quality floor >= 50, up to 12 items).
  */
 export async function fetchOpportunityRadar(
   options: { forceRefresh?: boolean } = {},
@@ -1438,10 +1463,10 @@ export async function fetchOpportunityRadar(
     (entry) => !ownedSet.has(entry.symbol.toUpperCase()),
   );
   const candidates = [
-    ...unowned.filter((e) => e.assetClass === AssetClass.BR_STOCK).slice(0, 4),
-    ...unowned.filter((e) => e.assetClass === AssetClass.FII).slice(0, 4),
-    ...unowned.filter((e) => e.assetClass === AssetClass.US_STOCK).slice(0, 4),
-  ].slice(0, 12);
+    ...unowned.filter((e) => e.assetClass === AssetClass.BR_STOCK).slice(0, 5),
+    ...unowned.filter((e) => e.assetClass === AssetClass.FII).slice(0, 5),
+    ...unowned.filter((e) => e.assetClass === AssetClass.US_STOCK).slice(0, 6),
+  ];
 
   const evaluated = await Promise.allSettled(
     candidates.map(async (candidate) => {
@@ -1452,7 +1477,7 @@ export async function fetchOpportunityRadar(
       ).catch(() => null);
 
       const totalScore = score?.totalScore ?? null;
-      if (totalScore === null) {
+      if (totalScore === null || totalScore < MIN_OPPORTUNITY_SCORE) {
         return null;
       }
 
@@ -1479,15 +1504,25 @@ export async function fetchOpportunityRadar(
     }),
   );
 
-  const items = evaluated
+  const sortedQualified = evaluated
     .filter(
       (res): res is PromiseFulfilledResult<OpportunityRadarItem | null> =>
         res.status === "fulfilled",
     )
     .map((res) => res.value)
     .filter((item): item is OpportunityRadarItem => item !== null)
-    .sort((a, b) => (b.totalScore ?? -1) - (a.totalScore ?? -1))
-    .slice(0, 12);
+    .sort((a, b) => (b.totalScore ?? -1) - (a.totalScore ?? -1));
+
+  // Keep up to 5 per class so strong classes fill remaining slots without forcing weak assets
+  const classCounts = new Map<AssetClass, number>();
+  const items: OpportunityRadarItem[] = [];
+  for (const item of sortedQualified) {
+    const count = classCounts.get(item.assetClass) ?? 0;
+    if (count >= 5) continue;
+    classCounts.set(item.assetClass, count + 1);
+    items.push(item);
+    if (items.length >= 12) break;
+  }
 
   const payload: OpportunityRadarResult = {
     generatedAt: new Date().toISOString(),

@@ -1,5 +1,6 @@
 import { AssetClass } from "@prisma/client";
 import YahooFinance from "yahoo-finance2";
+import { z } from "zod";
 import { toNumber } from "@/lib/engines/classifier";
 import {
   getAllMarketIndicators,
@@ -46,6 +47,7 @@ export type FundamentalTier =
 export interface FundamentalScoreResult {
   symbol: string;
   assetClass: AssetClass;
+  scoringModel?: "FUNDAMENTAL" | "ETF_QUANT";
   valueBrl?: number;
   weightPct?: number;
   magicFormulaScore: number | null;
@@ -402,6 +404,7 @@ export function computeFundamentalScore(
   return {
     symbol: input.symbol,
     assetClass: input.assetClass,
+    scoringModel: "FUNDAMENTAL",
     magicFormulaScore,
     qualityDividendScore,
     totalScore,
@@ -416,6 +419,146 @@ export function computeFundamentalScore(
       netDebtToEbitda: input.netDebtToEbitda,
       trailingPE: input.trailingPE,
       profitMargins: input.profitMargins,
+    },
+  };
+}
+
+export interface EtfQuantInput {
+  symbol: string;
+  assetClass: AssetClass;
+  expenseRatio: number | null;
+  dividendYield: number | null;
+  totalAssets: number | null;
+  dailyFinancialVolume: number | null;
+  closes: number[];
+  riskFreeRateAnnual: number;
+}
+
+/**
+ * Scores an ETF strictly from real public fund/market metrics (never fabricating
+ * corporate multiples or filling missing fields with assumed defaults).
+ */
+export function computeEtfQuantScore(
+  input: EtfQuantInput,
+): FundamentalScoreResult {
+  const parts: number[] = [];
+  const highlights: string[] = [];
+
+  if (
+    input.expenseRatio !== null &&
+    Number.isFinite(input.expenseRatio) &&
+    input.expenseRatio >= 0
+  ) {
+    const expPct = input.expenseRatio * 100;
+    let expScore = 30;
+    if (expPct <= 0.1) expScore = 95;
+    else if (expPct <= 0.25) expScore = 82;
+    else if (expPct <= 0.5) expScore = 68;
+    else if (expPct <= 0.85) expScore = 50;
+    parts.push(expScore);
+    highlights.push(`Taxa adm. ${expPct.toFixed(2)}% a.a.`);
+  }
+
+  if (input.closes.length >= 60) {
+    const sharpe = computeSharpeRatio(
+      input.closes,
+      input.riskFreeRateAnnual,
+      252,
+    );
+    if (sharpe !== null && Number.isFinite(sharpe)) {
+      parts.push(clamp(50 + sharpe * 35, 10, 98));
+      highlights.push(`Sharpe 12m ${sharpe.toFixed(2)}`);
+    }
+
+    const vol = computeAnnualizedVolatility(input.closes, 252);
+    if (vol !== null && Number.isFinite(vol)) {
+      const volPct = vol * 100;
+      let volScore = 40;
+      if (volPct <= 16) volScore = 88;
+      else if (volPct <= 24) volScore = 74;
+      else if (volPct <= 32) volScore = 58;
+      parts.push(volScore);
+      highlights.push(`Vol. 12m ${volPct.toFixed(1)}%`);
+    }
+  }
+
+  if (
+    input.totalAssets !== null &&
+    Number.isFinite(input.totalAssets) &&
+    input.totalAssets > 0
+  ) {
+    let sizeScore = 45;
+    if (input.assetClass === AssetClass.US_STOCK) {
+      if (input.totalAssets >= 10_000_000_000) sizeScore = 95;
+      else if (input.totalAssets >= 1_000_000_000) sizeScore = 82;
+      else if (input.totalAssets >= 200_000_000) sizeScore = 68;
+    } else {
+      if (input.totalAssets >= 500_000_000) sizeScore = 90;
+      else if (input.totalAssets >= 100_000_000) sizeScore = 78;
+      else if (input.totalAssets >= 25_000_000) sizeScore = 65;
+    }
+    parts.push(sizeScore);
+  } else if (
+    input.dailyFinancialVolume !== null &&
+    Number.isFinite(input.dailyFinancialVolume) &&
+    input.dailyFinancialVolume > 0
+  ) {
+    let liqScore = 45;
+    if (input.dailyFinancialVolume >= 5_000_000) liqScore = 90;
+    else if (input.dailyFinancialVolume >= 1_000_000) liqScore = 78;
+    else if (input.dailyFinancialVolume >= 200_000) liqScore = 65;
+    parts.push(liqScore);
+  }
+
+  // Non-punitive DY bonus: accumulation ETFs reinvest dividends and are not penalized
+  if (
+    input.dividendYield !== null &&
+    Number.isFinite(input.dividendYield) &&
+    input.dividendYield >= 0.015
+  ) {
+    const dyPct = input.dividendYield * 100;
+    parts.push(clamp(55 + dyPct * 5, 55, 95));
+    if (dyPct >= 3) {
+      highlights.push(`DY ${dyPct.toFixed(1)}%`);
+    }
+  }
+
+  const hasEnoughEvidence = parts.length >= 2;
+  const totalScore = hasEnoughEvidence
+    ? Number(
+        (parts.reduce((sum, score) => sum + score, 0) / parts.length).toFixed(
+          1,
+        ),
+      )
+    : null;
+
+  let tier: FundamentalTier = "INSUFFICIENT_DATA";
+  if (totalScore !== null) {
+    if (totalScore >= 70) tier = "STRONG";
+    else if (totalScore >= 45) tier = "NEUTRAL";
+    else tier = "WEAK";
+  }
+
+  return {
+    symbol: input.symbol,
+    assetClass: input.assetClass,
+    scoringModel: "ETF_QUANT",
+    magicFormulaScore: null,
+    qualityDividendScore: null,
+    totalScore,
+    tier,
+    availableMetricsCount: parts.length,
+    missingMetrics: [],
+    highlights: hasEnoughEvidence
+      ? highlights.slice(0, 3)
+      : ["Dados públicos insuficientes para avaliar ETF"],
+    metrics: {
+      evToEbitda: null,
+      roicOrRoe: null,
+      dividendYield: input.dividendYield,
+      netDebtToEbitda: null,
+      trailingPE: null,
+      profitMargins: null,
     },
   };
 }
@@ -860,19 +1003,91 @@ export async function fetchCryptoAssetScore(
   }
 }
 
-export async function fetchAssetFundamentals(
-  symbol: string,
-  yahooSymbol: string,
-  assetClass: AssetClass,
-): Promise<FundamentalScoreResult | null> {
-  try {
-    const summary = await yahooFinance.quoteSummary(yahooSymbol, {
-      modules: ["defaultKeyStatistics", "financialData", "summaryDetail"],
-    });
+const brapiFundamentalResponseSchema = z.object({
+  results: z
+    .array(
+      z
+        .object({
+          symbol: z.string(),
+          priceEarnings: z.coerce.number().nullable().optional(),
+          defaultKeyStatistics: z
+            .object({
+              enterpriseToEbitda: z.coerce.number().nullable().optional(),
+              enterpriseValue: z.coerce.number().nullable().optional(),
+              forwardPE: z.coerce.number().nullable().optional(),
+              profitMargins: z.coerce.number().nullable().optional(),
+            })
+            .passthrough()
+            .nullable()
+            .optional(),
+          financialData: z
+            .object({
+              returnOnEquity: z.coerce.number().nullable().optional(),
+              returnOnAssets: z.coerce.number().nullable().optional(),
+              ebitda: z.coerce.number().nullable().optional(),
+              totalDebt: z.coerce.number().nullable().optional(),
+              totalCash: z.coerce.number().nullable().optional(),
+              profitMargins: z.coerce.number().nullable().optional(),
+            })
+            .passthrough()
+            .nullable()
+            .optional(),
+          summaryDetail: z
+            .object({
+              dividendYield: z.coerce.number().nullable().optional(),
+              trailingAnnualDividendYield: z.coerce.number().nullable().optional(),
+              trailingPE: z.coerce.number().nullable().optional(),
+            })
+            .passthrough()
+            .nullable()
+            .optional(),
+        })
+        .passthrough(),
+    )
+    .optional(),
+});
 
-    const stats = summary.defaultKeyStatistics;
-    const fin = summary.financialData;
-    const detail = summary.summaryDetail;
+async function fetchBrapiFundamentalsFallback(symbol: string): Promise<{
+  evToEbitda: number | null;
+  roicOrRoe: number | null;
+  dividendYield: number | null;
+  netDebtToEbitda: number | null;
+  trailingPE: number | null;
+  profitMargins: number | null;
+} | null> {
+  const token = process.env.BRAPI_TOKEN?.trim();
+  if (!token) return null;
+
+  const cleanSymbol = symbol.trim().toUpperCase().replace(".SA", "");
+  if (!cleanSymbol) return null;
+
+  try {
+    const url = new URL(
+      `https://brapi.dev/api/quote/${encodeURIComponent(cleanSymbol)}`,
+    );
+    url.searchParams.set("fundamental", "true");
+    url.searchParams.set(
+      "modules",
+      "defaultKeyStatistics,financialData,summaryDetail",
+    );
+
+    const response = await fetch(url.toString(), {
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+      signal: AbortSignal.timeout(6000),
+      next: { revalidate: 0 },
+    });
+    if (!response.ok) return null;
+
+    const json: unknown = await response.json();
+    const parsed = brapiFundamentalResponseSchema.safeParse(json);
+    const entry = parsed.data?.results?.[0];
+    if (!entry) return null;
+
+    const stats = entry.defaultKeyStatistics;
+    const fin = entry.financialData;
+    const detail = entry.summaryDetail;
 
     let evToEbitda = finiteOrNull(stats?.enterpriseToEbitda);
     if (
@@ -887,9 +1102,12 @@ export async function fetchAssetFundamentals(
     const roicOrRoe =
       finiteOrNull(fin?.returnOnEquity) ?? finiteOrNull(fin?.returnOnAssets);
 
-    const dividendYield =
+    let dividendYield =
       finiteOrNull(detail?.dividendYield) ??
       finiteOrNull(detail?.trailingAnnualDividendYield);
+    if (dividendYield !== null && dividendYield > 1) {
+      dividendYield = dividendYield / 100;
+    }
 
     let netDebtToEbitda: number | null = null;
     if (
@@ -902,9 +1120,135 @@ export async function fetchAssetFundamentals(
     }
 
     const trailingPE =
-      finiteOrNull(detail?.trailingPE) ?? finiteOrNull(stats?.forwardPE);
+      finiteOrNull(detail?.trailingPE) ??
+      finiteOrNull(stats?.forwardPE) ??
+      finiteOrNull(entry.priceEarnings);
+
     const profitMargins =
       finiteOrNull(fin?.profitMargins) ?? finiteOrNull(stats?.profitMargins);
+
+    return {
+      evToEbitda,
+      roicOrRoe,
+      dividendYield,
+      netDebtToEbitda,
+      trailingPE,
+      profitMargins,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchAssetFundamentals(
+  symbol: string,
+  yahooSymbol: string,
+  assetClass: AssetClass,
+  riskFreeRateAnnual = DEFAULT_RISK_FREE_RATE_ANNUAL,
+  usRiskFreeRateAnnual = 0.045,
+): Promise<FundamentalScoreResult | null> {
+  try {
+    const summary = await yahooFinance.quoteSummary(yahooSymbol, {
+      modules: [
+        "quoteType",
+        "defaultKeyStatistics",
+        "financialData",
+        "summaryDetail",
+        "fundProfile",
+        "price",
+      ],
+    });
+
+    const stats = summary.defaultKeyStatistics;
+    const fin = summary.financialData;
+    const detail = summary.summaryDetail;
+    const isEtf = summary.quoteType?.quoteType === "ETF";
+
+    let dividendYield =
+      finiteOrNull(detail?.dividendYield) ??
+      finiteOrNull(detail?.trailingAnnualDividendYield) ??
+      finiteOrNull(detail?.yield);
+
+    if (isEtf) {
+      const closes = await fetchYahooDailyCloses(yahooSymbol, 260).catch(
+        () => [],
+      );
+      const expenseRatio = finiteOrNull(
+        summary.fundProfile?.feesExpensesInvestment?.annualReportExpenseRatio,
+      );
+      const totalAssets = finiteOrNull(detail?.totalAssets);
+      const avgVol = finiteOrNull(detail?.averageVolume);
+      const mktPrice = finiteOrNull(summary.price?.regularMarketPrice);
+      const dailyFinancialVolume =
+        avgVol !== null && mktPrice !== null && avgVol > 0 && mktPrice > 0
+          ? avgVol * mktPrice
+          : null;
+
+      return computeEtfQuantScore({
+        symbol,
+        assetClass,
+        expenseRatio,
+        dividendYield,
+        totalAssets,
+        dailyFinancialVolume,
+        closes,
+        riskFreeRateAnnual:
+          assetClass === AssetClass.US_STOCK
+            ? usRiskFreeRateAnnual
+            : riskFreeRateAnnual,
+      });
+    }
+
+    let evToEbitda = finiteOrNull(stats?.enterpriseToEbitda);
+    if (
+      evToEbitda === null &&
+      typeof stats?.enterpriseValue === "number" &&
+      typeof fin?.ebitda === "number" &&
+      fin.ebitda > 0
+    ) {
+      evToEbitda = stats.enterpriseValue / fin.ebitda;
+    }
+
+    let roicOrRoe =
+      finiteOrNull(fin?.returnOnEquity) ?? finiteOrNull(fin?.returnOnAssets);
+
+    let netDebtToEbitda: number | null = null;
+    if (
+      typeof fin?.totalDebt === "number" &&
+      typeof fin?.ebitda === "number" &&
+      fin.ebitda > 0
+    ) {
+      const cash = typeof fin.totalCash === "number" ? fin.totalCash : 0;
+      netDebtToEbitda = (fin.totalDebt - cash) / fin.ebitda;
+    }
+
+    let trailingPE =
+      finiteOrNull(detail?.trailingPE) ?? finiteOrNull(stats?.forwardPE);
+    let profitMargins =
+      finiteOrNull(fin?.profitMargins) ?? finiteOrNull(stats?.profitMargins);
+
+    const hasMissingMetric =
+      evToEbitda === null ||
+      roicOrRoe === null ||
+      dividendYield === null ||
+      netDebtToEbitda === null ||
+      trailingPE === null ||
+      profitMargins === null;
+
+    if (
+      hasMissingMetric &&
+      (assetClass === AssetClass.BR_STOCK || assetClass === AssetClass.FII)
+    ) {
+      const brapiFallback = await fetchBrapiFundamentalsFallback(symbol);
+      if (brapiFallback) {
+        evToEbitda ??= brapiFallback.evToEbitda;
+        roicOrRoe ??= brapiFallback.roicOrRoe;
+        dividendYield ??= brapiFallback.dividendYield;
+        netDebtToEbitda ??= brapiFallback.netDebtToEbitda;
+        trailingPE ??= brapiFallback.trailingPE;
+        profitMargins ??= brapiFallback.profitMargins;
+      }
+    }
 
     return computeFundamentalScore({
       symbol,
@@ -937,6 +1281,12 @@ export async function analyzePortfolioQuant(): Promise<PortfolioQuantAnalysis> {
     indicators?.macro.available && Number.isFinite(indicators.macro.selicMetaPct)
       ? indicators.macro.selicMetaPct / 100
       : DEFAULT_RISK_FREE_RATE_ANNUAL;
+
+  const usRiskFreeAnnual =
+    indicators?.usTreasury?.available &&
+    Number.isFinite(indicators.usTreasury.tbill3mPct)
+      ? indicators.usTreasury.tbill3mPct / 100
+      : 0.045;
 
   const valuedAssets = assets
     .map((asset) => {
@@ -1067,6 +1417,8 @@ export async function analyzePortfolioQuant(): Promise<PortfolioQuantAnalysis> {
         candidate.symbol,
         candidate.yahooSymbol as string,
         candidate.assetClass,
+        selicAnnual,
+        usRiskFreeAnnual,
       );
       if (!score) return null;
       const weightPct =

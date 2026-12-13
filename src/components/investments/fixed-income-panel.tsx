@@ -106,18 +106,23 @@ interface FixedIncomeOpportunityCard {
 
 export function FixedIncomePanel({ indicators }: FixedIncomePanelProps) {
   const macro = indicators?.macro;
+  const tesouro = indicators?.tesouroDireto;
+  const usTreasury = indicators?.usTreasury;
   const selicPct = macro?.available ? macro.selicMetaPct : 14.25;
   const cdiPct = Math.max(0, Number((selicPct - 0.1).toFixed(2)));
   const ipcaPct = macro?.available ? macro.ipca12mPct : 4.5;
   const realSelicPct = macro?.available
     ? macro.realInterestRatePct
     : Number((((1 + selicPct / 100) / (1 + ipcaPct / 100) - 1) * 100).toFixed(2));
+  const usTbillPct = usTreasury?.available ? usTreasury.tbill3mPct : 4.5;
 
   const [days, setDays] = useState<number>(730);
   const [principalInput, setPrincipalInput] = useState<string>("10000");
   const [cdbPctCdiInput, setCdbPctCdiInput] = useState<string>("102");
   const [lciPctCdiInput, setLciPctCdiInput] = useState<string>("90");
-  const [ipcaSpreadInput, setIpcaSpreadInput] = useState<string>("6.5");
+  const [ipcaSpreadInput, setIpcaSpreadInput] = useState<string>(() =>
+    tesouro?.ipcaPlusRatePct ? tesouro.ipcaPlusRatePct.toFixed(2) : "6.5",
+  );
   const [ipcaTaxExempt, setIpcaTaxExempt] = useState<boolean>(false);
 
   const comparison = useMemo(() => {
@@ -196,15 +201,24 @@ export function FixedIncomePanel({ indicators }: FixedIncomePanelProps) {
     const irLong = 0.15;
     const irMed = 0.2;
 
+    const tesouroIpcaSpread = tesouro?.ipcaPlusRatePct ?? 6.4;
+    const tesouroPreRate =
+      tesouro?.prefixadoRatePct ??
+      Number(Math.max(cdiPct - 0.35, 11.5).toFixed(2));
+    const selicSpread = tesouro?.selicSpreadPct;
+
     const cdb100Net = cdiPct * (1 - irLong);
     const lci91Gross = cdiPct * 0.91;
     const lci91EqCdbLong = 91 / (1 - irLong);
     const lci91EqCdbMed = 91 / (1 - irMed);
-    const tesouroIpcaGross = ((1 + ipcaPct / 100) * 1.064 - 1) * 100;
+    const tesouroIpcaGross =
+      ((1 + ipcaPct / 100) * (1 + tesouroIpcaSpread / 100) - 1) * 100;
     const tesouroIpcaNet = tesouroIpcaGross * (1 - irLong);
-    const criIpcaNet = ((1 + ipcaPct / 100) * 1.062 - 1) * 100;
-    const preRate = Number(Math.max(cdiPct - 0.35, 11.5).toFixed(2));
-    const preNet = preRate * (1 - irLong);
+    const criIpcaSpread = Number(Math.max(5.5, tesouroIpcaSpread - 0.2).toFixed(2));
+    const criIpcaNet =
+      ((1 + ipcaPct / 100) * (1 + criIpcaSpread / 100) - 1) * 100;
+    const preNet = tesouroPreRate * (1 - irLong);
+    const tbillNetUsd = Number((usTbillPct * 0.85).toFixed(2));
 
     const calcReal = (netPct: number) =>
       ((1 + netPct / 100) / (1 + ipcaPct / 100) - 1) * 100;
@@ -228,7 +242,10 @@ export function FixedIncomePanel({ indicators }: FixedIncomePanelProps) {
         category: "Caixa & Reserva",
         taxBadge: "IR Regressivo",
         taxExempt: false,
-        headlineRate: `100% CDI (${cdiPct.toFixed(2)}% bruto)`,
+        headlineRate:
+          selicSpread !== null && selicSpread !== undefined
+            ? `SELIC + ${selicSpread.toFixed(2)}% (${cdiPct.toFixed(2)}% CDI)`
+            : `100% CDI (${cdiPct.toFixed(2)}% bruto)`,
         netEstimatePct: cdb100Net,
         realReturnPct: calcReal(cdb100Net),
         equivalentCdbPct: null,
@@ -238,14 +255,14 @@ export function FixedIncomePanel({ indicators }: FixedIncomePanelProps) {
         id: "tesouro-ipca",
         title: "Tesouro IPCA+ Médio/Longo Prazo",
         category: "Inflação Soberana",
-        taxBadge: "IR Regressivo",
+        taxBadge: tesouro?.ipcaPlusRatePct ? "Taxa Real Hoje" : "IR Regressivo",
         taxExempt: false,
-        headlineRate: `IPCA + 6,4% (~${tesouroIpcaGross.toFixed(2)}% bruto)`,
+        headlineRate: `IPCA + ${tesouroIpcaSpread.toFixed(2)}% (~${tesouroIpcaGross.toFixed(2)}% bruto)`,
         netEstimatePct: tesouroIpcaNet,
         realReturnPct: calcReal(tesouroIpcaNet),
         equivalentCdbPct: null,
         rationale:
-          "Protege o poder de compra no longo prazo travando juro real elevado acima de 5% a.a. líquido mesmo após a alíquota mínima de 15% de IR.",
+          "Protege o poder de compra no longo prazo travando juro real elevado líquido mesmo após a alíquota mínima de 15% de IR.",
       },
       {
         id: "cri-cra-deb",
@@ -253,7 +270,7 @@ export function FixedIncomePanel({ indicators }: FixedIncomePanelProps) {
         category: "Crédito Privado Isento",
         taxBadge: "Isento de IR",
         taxExempt: true,
-        headlineRate: `IPCA + 6,2% (~${criIpcaNet.toFixed(2)}% a.a. líq.)`,
+        headlineRate: `IPCA + ${criIpcaSpread.toFixed(2)}% (~${criIpcaNet.toFixed(2)}% a.a. líq.)`,
         netEstimatePct: criIpcaNet,
         realReturnPct: calcReal(criIpcaNet),
         equivalentCdbPct: null,
@@ -262,11 +279,13 @@ export function FixedIncomePanel({ indicators }: FixedIncomePanelProps) {
       },
       {
         id: "cdb-pre",
-        title: "CDB Prefixado 2–3 Anos (FGC)",
+        title: tesouro?.prefixadoRatePct
+          ? "Tesouro Prefixado / CDB Pré (FGC)"
+          : "CDB Prefixado 2–3 Anos (FGC)",
         category: "Prefixado",
-        taxBadge: "IR Regressivo",
+        taxBadge: tesouro?.prefixadoRatePct ? "Taxa Real Hoje" : "IR Regressivo",
         taxExempt: false,
-        headlineRate: `${preRate.toFixed(2)}% a.a. bruto`,
+        headlineRate: `${tesouroPreRate.toFixed(2)}% a.a. bruto`,
         netEstimatePct: preNet,
         realReturnPct: calcReal(preNet),
         equivalentCdbPct: null,
@@ -277,17 +296,17 @@ export function FixedIncomePanel({ indicators }: FixedIncomePanelProps) {
         id: "tbill-usd",
         title: "Caixa em Dólar / Treasury Curta (ex.: SGOV / T-Bills)",
         category: "Dolarizado",
-        taxBadge: "Câmbio + 15% Exterior",
+        taxBadge: usTreasury?.available ? "US T-Bill 3m Hoje" : "Câmbio + 15% Ext.",
         taxExempt: false,
-        headlineRate: "~4,3% a.a. em USD",
-        netEstimatePct: 3.65,
-        realReturnPct: 1.5,
+        headlineRate: `${usTbillPct.toFixed(2)}% a.a. em USD`,
+        netEstimatePct: tbillNetUsd,
+        realReturnPct: Number((tbillNetUsd - 2.5).toFixed(2)),
         equivalentCdbPct: null,
         rationale:
-          "Diversifica risco Brasil mantendo reserva remunerada em moeda forte para futuros aportes em Stocks ou proteção cambial.",
+          "Diversifica risco Brasil mantendo reserva remunerada em moeda forte (referência Treasury 3m) para futuros aportes em Stocks ou proteção cambial.",
       },
     ].slice(0, 6);
-  }, [cdiPct, ipcaPct, selicPct]);
+  }, [cdiPct, ipcaPct, selicPct, tesouro, usTreasury, usTbillPct]);
 
   return (
     <div className="space-y-4">
@@ -298,19 +317,26 @@ export function FixedIncomePanel({ indicators }: FixedIncomePanelProps) {
             <div>
               <CardTitle className="flex items-center gap-2 text-base">
                 <Landmark className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-                Painel Macro de Renda Fixa (BCB)
+                Painel Macro de Renda Fixa (BCB &amp; Tesouro Direto)
               </CardTitle>
               <CardDescription>
-                Parâmetros oficiais usados nos cálculos líquidos e de ganho real acima da inflação.
+                Parâmetros oficiais usados nos cálculos líquidos, taxas reais do Tesouro e ganho acima da inflação.
               </CardDescription>
             </div>
-            <Badge variant={macro?.available ? "secondary" : "outline"}>
-              {macro?.available ? "Dados BCB Online" : "Parâmetros de Referência"}
-            </Badge>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Badge variant={macro?.available ? "secondary" : "outline"}>
+                {macro?.available ? "BCB Online" : "Ref. Macro"}
+              </Badge>
+              <Badge variant={tesouro?.available ? "default" : "outline"}>
+                {tesouro?.available
+                  ? "Tesouro Direto Online"
+                  : "Tesouro Indisponível"}
+              </Badge>
+            </div>
           </div>
         </CardHeader>
-        <CardContent>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <CardContent className="space-y-4">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
             <div className="rounded-lg border p-3">
               <div className="text-xs text-muted-foreground">Selic Meta</div>
               <div className="mt-1 text-lg font-semibold">
@@ -335,7 +361,53 @@ export function FixedIncomePanel({ indicators }: FixedIncomePanelProps) {
                 {realSelicPct.toFixed(2)}% a.a.
               </div>
             </div>
+            <div className="rounded-lg border p-3">
+              <div className="text-xs text-muted-foreground">US T-Bill 3m</div>
+              <div className="mt-1 text-lg font-semibold">
+                {usTbillPct.toFixed(2)}% USD
+              </div>
+            </div>
           </div>
+
+          {tesouro?.available && tesouro.bonds.length > 0 ? (
+            <div className="space-y-2 border-t pt-3">
+              <div className="text-xs font-medium text-muted-foreground">
+                Taxas Oficiais do Tesouro Direto (Hoje)
+              </div>
+              <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                {tesouro.bonds.map((bond) => {
+                  const rateLabel =
+                    bond.category === "SELIC"
+                      ? `SELIC + ${bond.annualRatePct.toFixed(2)}%`
+                      : bond.category === "IPCA"
+                        ? `IPCA + ${bond.annualRatePct.toFixed(2)}%`
+                        : `${bond.annualRatePct.toFixed(2)}% a.a.`;
+
+                  return (
+                    <div
+                      key={bond.name}
+                      className="flex items-center justify-between gap-2 rounded-lg border bg-muted/20 px-3 py-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate font-medium">{bond.name}</div>
+                        {bond.minInvestmentBrl !== null ? (
+                          <div className="text-[11px] text-muted-foreground">
+                            Mín.: {formatCurrency(bond.minInvestmentBrl, "BRL")}
+                          </div>
+                        ) : null}
+                      </div>
+                      <Badge
+                        variant="secondary"
+                        className="shrink-0 font-semibold text-emerald-700 dark:text-emerald-300"
+                      >
+                        {rateLabel}
+                      </Badge>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
         </CardContent>
       </Card>
 

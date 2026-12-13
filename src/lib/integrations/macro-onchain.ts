@@ -39,11 +39,37 @@ export interface OnChainMetricsData {
   signal: "UNDERVALUED" | "FAIR" | "OVERHEATED" | "UNAVAILABLE";
 }
 
+export interface TesouroBondItem {
+  name: string;
+  category: "SELIC" | "IPCA" | "PREFIXADO";
+  annualRatePct: number;
+  minInvestmentBrl: number | null;
+  unitPriceBrl: number | null;
+  maturityDate: string | null;
+}
+
+export interface TesouroDiretoData {
+  available: boolean;
+  ipcaPlusRatePct: number | null;
+  prefixadoRatePct: number | null;
+  selicSpreadPct: number | null;
+  bonds: TesouroBondItem[];
+  source: "tesouro_direto" | "none";
+}
+
+export interface UsTreasuryData {
+  available: boolean;
+  tbill3mPct: number;
+  source: "yahoo_irx" | "fallback";
+}
+
 export interface AllMarketIndicators {
   macro: MacroBcbData;
   mayer: MayerMultipleData;
   fearAndGreed: FearAndGreedData;
   onChain: OnChainMetricsData;
+  tesouroDireto?: TesouroDiretoData;
+  usTreasury?: UsTreasuryData;
   updatedAt: string;
 }
 
@@ -152,6 +178,190 @@ const onChainSchema = z.object({
   nupl: z.number().nullable(),
   signal: z.enum(["UNDERVALUED", "FAIR", "OVERHEATED", "UNAVAILABLE"]),
 });
+
+const tesouroApiSchema = z.object({
+  response: z.object({
+    TrsrBdTradgList: z.array(
+      z.object({
+        TrsrBd: z
+          .object({
+            nm: z.string(),
+            anulInvstmtRate: z.coerce.number().optional(),
+            minInvstmtAmt: z.coerce.number().optional(),
+            untrInvstmtVal: z.coerce.number().optional(),
+            mtrtyDt: z.string().optional(),
+          })
+          .passthrough(),
+      }),
+    ),
+  }),
+});
+
+const tesouroCacheSchema = z.object({
+  available: z.boolean(),
+  ipcaPlusRatePct: z.number().nullable(),
+  prefixadoRatePct: z.number().nullable(),
+  selicSpreadPct: z.number().nullable(),
+  bonds: z.array(
+    z.object({
+      name: z.string(),
+      category: z.enum(["SELIC", "IPCA", "PREFIXADO"]),
+      annualRatePct: z.number(),
+      minInvestmentBrl: z.number().nullable(),
+      unitPriceBrl: z.number().nullable(),
+      maturityDate: z.string().nullable(),
+    }),
+  ),
+  source: z.enum(["tesouro_direto", "none"]),
+});
+
+const usTreasuryCacheSchema = z.object({
+  available: z.boolean(),
+  tbill3mPct: z.number(),
+  source: z.enum(["yahoo_irx", "fallback"]),
+});
+
+async function fetchTesouroDiretoLive(): Promise<TesouroDiretoData> {
+  const unavailable: TesouroDiretoData = {
+    available: false,
+    ipcaPlusRatePct: null,
+    prefixadoRatePct: null,
+    selicSpreadPct: null,
+    bonds: [],
+    source: "none",
+  };
+
+  try {
+    const res = await fetch(
+      "https://www.tesourodireto.com.br/json/br/com/b3/tesourodireto/service/api/treasurybondsinfo.json",
+      {
+        signal: AbortSignal.timeout(7000),
+        headers: {
+          "User-Agent": "Mozilla/5.0 (compatible; WealthHubBot/1.0)",
+          Accept: "application/json",
+        },
+        next: { revalidate: 0 },
+      },
+    );
+    if (!res.ok) return unavailable;
+
+    const json: unknown = await res.json();
+    const parsed = tesouroApiSchema.safeParse(json);
+    if (!parsed.success) return unavailable;
+
+    const allBonds: Array<TesouroBondItem & { hasSemiannual: boolean }> = [];
+    for (const entry of parsed.data.response.TrsrBdTradgList) {
+      const bond = entry.TrsrBd;
+      const name = bond.nm.trim();
+      const lower = name.toLowerCase();
+      if (lower.includes("renda+") || lower.includes("educa+")) continue;
+
+      const rate = bond.anulInvstmtRate;
+      if (typeof rate !== "number" || !Number.isFinite(rate) || rate <= 0) {
+        continue;
+      }
+
+      let category: TesouroBondItem["category"] | null = null;
+      if (lower.includes("selic")) category = "SELIC";
+      else if (lower.includes("ipca")) category = "IPCA";
+      else if (lower.includes("prefixado")) category = "PREFIXADO";
+
+      if (!category) continue;
+
+      const minAmt =
+        typeof bond.minInvstmtAmt === "number" &&
+        Number.isFinite(bond.minInvstmtAmt) &&
+        bond.minInvstmtAmt > 0
+          ? Number(bond.minInvstmtAmt.toFixed(2))
+          : null;
+      const unitVal =
+        typeof bond.untrInvstmtVal === "number" &&
+        Number.isFinite(bond.untrInvstmtVal) &&
+        bond.untrInvstmtVal > 0
+          ? Number(bond.untrInvstmtVal.toFixed(2))
+          : null;
+
+      allBonds.push({
+        name,
+        category,
+        annualRatePct: Number(rate.toFixed(2)),
+        minInvestmentBrl: minAmt,
+        unitPriceBrl: unitVal,
+        maturityDate: bond.mtrtyDt ?? null,
+        hasSemiannual: lower.includes("semestrais"),
+      });
+    }
+
+    if (allBonds.length === 0) return unavailable;
+
+    const sortCoreFirst = (
+      a: TesouroBondItem & { hasSemiannual: boolean },
+      b: TesouroBondItem & { hasSemiannual: boolean },
+    ) => {
+      if (a.hasSemiannual !== b.hasSemiannual) {
+        return a.hasSemiannual ? 1 : -1;
+      }
+      return (a.maturityDate ?? "").localeCompare(b.maturityDate ?? "");
+    };
+
+    const selicBonds = allBonds
+      .filter((b) => b.category === "SELIC")
+      .sort(sortCoreFirst)
+      .slice(0, 1);
+    const ipcaBonds = allBonds
+      .filter((b) => b.category === "IPCA")
+      .sort(sortCoreFirst)
+      .slice(0, 3);
+    const preBonds = allBonds
+      .filter((b) => b.category === "PREFIXADO")
+      .sort(sortCoreFirst)
+      .slice(0, 2);
+
+    const selected: TesouroBondItem[] = [
+      ...selicBonds,
+      ...ipcaBonds,
+      ...preBonds,
+    ].map(({ hasSemiannual: _ignored, ...item }) => item);
+
+    return {
+      available: selected.length > 0,
+      ipcaPlusRatePct: ipcaBonds[0]?.annualRatePct ?? null,
+      prefixadoRatePct: preBonds[0]?.annualRatePct ?? null,
+      selicSpreadPct: selicBonds[0]?.annualRatePct ?? null,
+      bonds: selected,
+      source: "tesouro_direto",
+    };
+  } catch {
+    return unavailable;
+  }
+}
+
+async function fetchUsTreasuryLive(): Promise<UsTreasuryData> {
+  try {
+    const quote = await yahooFinance.quote("^IRX");
+    const rate = quote?.regularMarketPrice;
+    if (
+      typeof rate === "number" &&
+      Number.isFinite(rate) &&
+      rate > 0 &&
+      rate < 20
+    ) {
+      return {
+        available: true,
+        tbill3mPct: Number(rate.toFixed(2)),
+        source: "yahoo_irx",
+      };
+    }
+  } catch {
+    // Fall back below
+  }
+
+  return {
+    available: false,
+    tbill3mPct: 4.5,
+    source: "fallback",
+  };
+}
 
 async function fetchBcbMacroLive(): Promise<MacroBcbData> {
   try {
@@ -411,33 +621,48 @@ export async function getAllMarketIndicators(options?: {
 }): Promise<AllMarketIndicators> {
   const forceRefresh = Boolean(options?.forceRefresh);
 
-  const [macro, mayer, fearAndGreed, onChain] = await Promise.all([
-    readOrComputeCached("MACRO:BCB", macroSchema, forceRefresh, fetchBcbMacroLive),
-    readOrComputeCached(
-      "CRYPTO:MAYER_200D",
-      mayerSchema,
-      forceRefresh,
-      fetchMayerMultipleLive,
-    ),
-    readOrComputeCached(
-      "CRYPTO:FNG",
-      fngCacheSchema,
-      forceRefresh,
-      fetchFearAndGreedLive,
-    ),
-    readOrComputeCached(
-      "CRYPTO:ONCHAIN",
-      onChainSchema,
-      forceRefresh,
-      fetchOnChainLive,
-    ),
-  ]);
+  const [macro, mayer, fearAndGreed, onChain, tesouroDireto, usTreasury] =
+    await Promise.all([
+      readOrComputeCached("MACRO:BCB", macroSchema, forceRefresh, fetchBcbMacroLive),
+      readOrComputeCached(
+        "CRYPTO:MAYER_200D",
+        mayerSchema,
+        forceRefresh,
+        fetchMayerMultipleLive,
+      ),
+      readOrComputeCached(
+        "CRYPTO:FNG",
+        fngCacheSchema,
+        forceRefresh,
+        fetchFearAndGreedLive,
+      ),
+      readOrComputeCached(
+        "CRYPTO:ONCHAIN",
+        onChainSchema,
+        forceRefresh,
+        fetchOnChainLive,
+      ),
+      readOrComputeCached(
+        "MACRO:TESOURO_DIRETO",
+        tesouroCacheSchema,
+        forceRefresh,
+        fetchTesouroDiretoLive,
+      ),
+      readOrComputeCached(
+        "MACRO:US_TREASURY",
+        usTreasuryCacheSchema,
+        forceRefresh,
+        fetchUsTreasuryLive,
+      ),
+    ]);
 
   return {
     macro,
     mayer,
     fearAndGreed,
     onChain,
+    tesouroDireto,
+    usTreasury,
     updatedAt: new Date().toISOString(),
   };
 }
