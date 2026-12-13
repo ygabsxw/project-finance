@@ -247,9 +247,11 @@ export function ExpensesView({
     [accounts],
   );
 
-  // Compensation (Salary + Benefits) & Ownership Spending Breakdown across the selected period
+  // Compensation (Salary + Extra Income + Benefits) & Ownership Spending Breakdown
   const remunerationAndOwnership = useMemo(() => {
-    let personalIncomeBrl = 0;
+    let salaryIncomeBrl = 0;
+    let extraIncomeBrl = 0;
+    let otherOwnIncomeBrl = 0;
     let benefitIncomeBrl = 0;
     let thirdPartyIncomeBrl = 0;
 
@@ -266,7 +268,21 @@ export function ExpensesView({
         } else if (tx.accountOwnership === AccountOwnership.THIRD_PARTY) {
           thirdPartyIncomeBrl += tx.amountBrl;
         } else {
-          personalIncomeBrl += tx.amountBrl;
+          const normCat = tx.category
+            .normalize("NFD")
+            .replace(/[\u0300-\u036f]/g, "")
+            .toLowerCase();
+          if (normCat.includes("salario")) {
+            salaryIncomeBrl += tx.amountBrl;
+          } else if (
+            normCat.includes("renda extra") ||
+            normCat.includes("freela") ||
+            normCat.includes("bonus")
+          ) {
+            extraIncomeBrl += tx.amountBrl;
+          } else {
+            otherOwnIncomeBrl += tx.amountBrl;
+          }
         }
       } else {
         spentByAccountId.set(
@@ -306,7 +322,12 @@ export function ExpensesView({
     const effectiveBenefitsBrl =
       benefitIncomeBrl > 0 ? benefitIncomeBrl : configuredAllowancesBrl;
 
+    const personalIncomeBrl = salaryIncomeBrl + extraIncomeBrl;
+
     return {
+      salaryIncomeBrl,
+      extraIncomeBrl,
+      otherOwnIncomeBrl,
       personalIncomeBrl,
       benefitIncomeBrl,
       configuredAllowancesBrl,
@@ -966,19 +987,32 @@ export function ExpensesView({
             Remuneração Total (Salário + Benefícios)
           </CardTitle>
           <CardDescription>
-            Soma da sua renda líquida própria com benefícios configurados (VR/VA)
-            no período selecionado.
+            Soma de transações categorizadas como{" "}
+            <strong className="text-foreground">Salário</strong> ou{" "}
+            <strong className="text-foreground">Renda Extra</strong> com
+            benefícios configurados (VR/VA), ignorando Pix avulsos e reembolsos.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="grid gap-3 sm:grid-cols-3">
             <div className="rounded-lg border bg-muted/30 p-3">
               <div className="text-xs text-muted-foreground">
-                Salário & Renda Própria
+                Salário + Renda Extra
               </div>
               <div className="mt-1 text-xl font-bold text-emerald-600">
                 {formatMoney(remunerationAndOwnership.personalIncomeBrl)}
               </div>
+              <p className="mt-0.5 text-[11px] text-muted-foreground">
+                {remunerationAndOwnership.extraIncomeBrl > 0
+                  ? `Salário: ${formatMoney(remunerationAndOwnership.salaryIncomeBrl)} • Extra: ${formatMoney(remunerationAndOwnership.extraIncomeBrl)}`
+                  : 'Filtra categorias "Salário" e "Renda Extra"'}
+              </p>
+              {remunerationAndOwnership.otherOwnIncomeBrl > 0 ? (
+                <p className="mt-0.5 text-[11px] text-muted-foreground">
+                  + {formatMoney(remunerationAndOwnership.otherOwnIncomeBrl)} em
+                  Pix/reembolsos ignorados
+                </p>
+              ) : null}
             </div>
 
             <div className="rounded-lg border bg-muted/30 p-3">
