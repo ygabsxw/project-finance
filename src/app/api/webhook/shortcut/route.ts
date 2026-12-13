@@ -8,6 +8,8 @@ import { prisma } from "@/lib/prisma";
 
 export const dynamic = "force-dynamic";
 
+const DEDUP_WINDOW_MS = 3 * 60 * 1000;
+
 /**
  * Parses numeric values or localized currency strings (e.g. "R$ 1.250,90", "45,90", "45.90").
  */
@@ -46,13 +48,8 @@ function parseCurrencyAmount(value: unknown): number {
 
 const shortcutWebhookSchema = z
   .object({
-    amount: z
-      .unknown()
-      .transform(parseCurrencyAmount)
-      .refine((n) => Number.isFinite(n) && n > 0 && n <= 10_000_000, {
-        message: "Valor inválido ou fora dos limites permitidos.",
-      }),
-    type: z.nativeEnum(TransactionType).default(TransactionType.EXPENSE),
+    amount: z.unknown().optional(),
+    type: z.nativeEnum(TransactionType).optional(),
     description: z.string().trim().max(160).optional(),
     merchant: z.string().trim().max(160).optional(),
     cardName: z.string().trim().max(80).optional(),
@@ -62,6 +59,10 @@ const shortcutWebhookSchema = z
     accountType: z.nativeEnum(AccountType).optional(),
     category: z.string().trim().min(1).max(60).optional(),
     date: z.string().datetime().optional(),
+    notificationTitle: z.string().trim().max(200).optional(),
+    notificationBody: z.string().trim().max(1000).optional(),
+    notificationText: z.string().trim().max(1200).optional(),
+    appName: z.string().trim().max(80).optional(),
   })
   .strict();
 
@@ -71,6 +72,125 @@ interface ResolvedAccountSpec {
   accountType: AccountType;
   currency: "BRL" | "USD";
   suggestedCategory?: string;
+}
+
+interface ParsedNotificationDetails {
+  amount: number | null;
+  currency: "BRL" | "USD" | null;
+  merchant: string | null;
+  remainingBalance: number | null;
+  detectedType: TransactionType | null;
+  hintText: string;
+}
+
+const GENERIC_TITLE_REGEX =
+  /^(flash|carteira|wallet|nomad|revolut|inter|caixa|cart[oõ]es\s+caixa|compra\s+aprovada|pagamento\s+aprovado|transa[cç][aã]o\s+aprovada|notifica[cç][aã]o|alerta)$/i;
+
+function parseNotificationDetails(params: {
+  title?: string;
+  body?: string;
+  text?: string;
+  appName?: string;
+}): ParsedNotificationDetails {
+  const title = params.title?.trim() ?? "";
+  const body = params.body?.trim() ?? "";
+  const combined =
+    params.text?.trim() || [title, body].filter(Boolean).join(" — ");
+
+  if (!combined) {
+    return {
+      amount: null,
+      currency: null,
+      merchant: null,
+      remainingBalance: null,
+      detectedType: null,
+      hintText: params.appName ?? "",
+    };
+  }
+
+  // Match currency occurrences like "R$ 45,90", "US$ 12.50", "$10.00"
+  const currencyRegex =
+    /(R\$|US\$|USD|\$)\s*(\d{1,3}(?:\.\d{3})*,\d{2}|\d+(?:[.,]\d{1,2})?)/gi;
+  const matches = Array.from(combined.matchAll(currencyRegex));
+
+  let amount: number | null = null;
+  let currency: "BRL" | "USD" | null = null;
+  let remainingBalance: number | null = null;
+
+  for (const match of matches) {
+    const prefix = (match[1] ?? "").toUpperCase();
+    const numeric = parseCurrencyAmount(match[2]);
+    if (!Number.isFinite(numeric) || numeric <= 0) {
+      continue;
+    }
+
+    const matchIndex = match.index ?? 0;
+    const contextBefore = combined
+      .slice(Math.max(0, matchIndex - 65), matchIndex)
+      .toLowerCase();
+
+    if (/(saldo|dispon[ií]vel|restante)/.test(contextBefore)) {
+      remainingBalance = numeric;
+      continue;
+    }
+
+    if (amount === null) {
+      amount = numeric;
+      currency = prefix.includes("R$") ? "BRL" : "USD";
+    }
+  }
+
+  // Fallback: match plain decimal number if no currency symbol was present
+  if (amount === null) {
+    const plainMatch = combined.match(/\b(\d{1,5}[.,]\d{2})\b/);
+    if (plainMatch) {
+      const numeric = parseCurrencyAmount(plainMatch[1]);
+      if (Number.isFinite(numeric) && numeric > 0) {
+        amount = numeric;
+      }
+    }
+  }
+
+  // Extract merchant from common Portuguese/English purchase notification patterns
+  let merchant: string | null = null;
+  const merchantPatterns = [
+    /\bem\s+([A-Za-zÀ-ÿ0-9*._&'/\-\s]{2,50}?)(?:\s+(?:realizada|aprovad[ao]|efetuad[ao]|conclu[ií]d[ao]|no\s+valor|com\s+(?:o\s+|seu\s+)?cart|saldo|às|as|\d{2}:\d{2})|[.,;!?]|$)/i,
+    /\b(?:na|no)\s+(?:loja\s+|estabelecimento\s+)?([A-Za-zÀ-ÿ0-9*._&'/\-\s]{2,50}?)(?:\s+(?:realizada|aprovad[ao]|efetuad[ao]|no\s+valor|com|saldo)|[.,;!?]|$)/i,
+    /\bat\s+([A-Za-z0-9*._&'/\-\s]{2,50}?)(?:\s+(?:on|with|for)|[.,;!?]|$)/i,
+  ];
+
+  for (const pattern of merchantPatterns) {
+    const m = combined.match(pattern);
+    const candidate = m?.[1]?.trim();
+    if (candidate && candidate.length >= 2 && !/^\d+$/.test(candidate)) {
+      merchant = candidate;
+      break;
+    }
+  }
+
+  // Apple Wallet notifications often put the merchant directly in the notification Title
+  if (!merchant && title && !GENERIC_TITLE_REGEX.test(title) && !/\d+[.,]\d{2}/.test(title)) {
+    merchant = title.slice(0, 80);
+  }
+
+  const normalizedForType = combined
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+
+  const isLikelyIncome =
+    /(pix recebido|transferencia recebida|voce recebeu|recebido de|estorno|reembolso|cashback|deposito|credito em conta|rendimento|recarga|creditad[oa]|disponibilizad[oa])/.test(
+      normalizedForType,
+    ) && !/(compra|pagamento efetuado|pix enviado|transferencia enviada|enviado para)/.test(normalizedForType);
+
+  return {
+    amount,
+    currency,
+    merchant,
+    remainingBalance,
+    detectedType: isLikelyIncome ? TransactionType.INCOME : TransactionType.EXPENSE,
+    hintText: `${params.appName ?? ""} ${combined}`.trim(),
+  };
 }
 
 function detectCurrencyFromRawAmount(rawAmount: unknown): "BRL" | "USD" | null {
@@ -93,12 +213,14 @@ function resolveAccountSpec(
     accountType?: AccountType;
     category?: string;
   },
+  extraHint: string,
   detectedCurrency: "BRL" | "USD" | null,
 ): ResolvedAccountSpec {
-  const hint = `${data.cardName ?? ""} ${data.institution ?? ""} ${data.accountName ?? ""}`
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase();
+  const hint =
+    `${data.cardName ?? ""} ${data.institution ?? ""} ${data.accountName ?? ""} ${extraHint}`
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase();
 
   if (
     hint.includes("flash") ||
@@ -147,7 +269,10 @@ function resolveAccountSpec(
     };
   }
 
-  if (hint.includes("global") || (hint.includes("inter") && detectedCurrency === "USD")) {
+  if (
+    hint.includes("global") ||
+    (hint.includes("inter") && detectedCurrency === "USD")
+  ) {
     const currency = detectedCurrency ?? "USD";
     return {
       institution: "Inter Global",
@@ -211,14 +336,51 @@ export async function POST(request: Request) {
 
   try {
     const payload = parsed.data;
+    const notifDetails = parseNotificationDetails({
+      title: payload.notificationTitle,
+      body: payload.notificationBody,
+      text: payload.notificationText,
+      appName: payload.appName,
+    });
+
+    const explicitAmount =
+      payload.amount !== undefined
+        ? parseCurrencyAmount(payload.amount)
+        : NaN;
+    const resolvedAmount = Number.isFinite(explicitAmount)
+      ? explicitAmount
+      : notifDetails.amount ?? NaN;
+
+    if (
+      !Number.isFinite(resolvedAmount) ||
+      resolvedAmount <= 0 ||
+      resolvedAmount > 10_000_000
+    ) {
+      return NextResponse.json(
+        {
+          error: "Invalid payload",
+          issues: [
+            {
+              path: "amount",
+              message:
+                "Valor inválido ou não encontrado no payload/notificação.",
+            },
+          ],
+        },
+        { status: 400 },
+      );
+    }
+
     const txDate = payload.date ? new Date(payload.date) : new Date();
-    const rawAmountField =
-      typeof body === "object" && body !== null && "amount" in body
-        ? (body as { amount?: unknown }).amount
-        : undefined;
+    const resolvedType: TransactionType =
+      payload.type ?? notifDetails.detectedType ?? TransactionType.EXPENSE;
+    const detectedCurrency =
+      detectCurrencyFromRawAmount(payload.amount) ?? notifDetails.currency;
+
     const spec = resolveAccountSpec(
       payload,
-      detectCurrencyFromRawAmount(rawAmountField),
+      notifDetails.hintText,
+      detectedCurrency,
     );
 
     let account = await prisma.account.findFirst({
@@ -240,11 +402,57 @@ export async function POST(request: Request) {
           name: spec.accountName,
           institution: spec.institution,
           type: spec.accountType,
-          balance: "0.00",
+          balance:
+            notifDetails.remainingBalance !== null
+              ? notifDetails.remainingBalance.toFixed(2)
+              : "0.00",
           currency: spec.currency,
           lastSyncAt: new Date(),
         },
       });
+    } else if (notifDetails.remainingBalance !== null) {
+      await prisma.account.update({
+        where: { id: account.id },
+        data: {
+          balance: notifDetails.remainingBalance.toFixed(2),
+          lastSyncAt: new Date(),
+        },
+      });
+    }
+
+    // Anti-duplication guard (prevents double logging when NFC + Notification fire together)
+    const duplicate = await prisma.transaction.findFirst({
+      where: {
+        accountId: account.id,
+        type: resolvedType,
+        amount: resolvedAmount.toFixed(2),
+        date: {
+          gte: new Date(txDate.getTime() - DEDUP_WINDOW_MS),
+          lte: new Date(txDate.getTime() + DEDUP_WINDOW_MS),
+        },
+      },
+      select: {
+        id: true,
+        category: true,
+        description: true,
+        explanation: true,
+        isInternalTransfer: true,
+      },
+    });
+
+    if (duplicate) {
+      return NextResponse.json(
+        {
+          ok: true,
+          deduplicated: true,
+          account: {
+            institution: account.institution,
+            name: account.name,
+          },
+          transaction: duplicate,
+        },
+        { status: 200 },
+      );
     }
 
     const activeRules = await prisma.classificationRule.findMany({
@@ -269,7 +477,10 @@ export async function POST(request: Request) {
     });
 
     const rawMerchant =
-      payload.description?.trim() || payload.merchant?.trim() || "";
+      payload.description?.trim() ||
+      payload.merchant?.trim() ||
+      notifDetails.merchant ||
+      "";
     const isUnspecified = !rawMerchant;
     const cleanDescription = isUnspecified
       ? "Compra não especificada"
@@ -277,7 +488,11 @@ export async function POST(request: Request) {
 
     const methodTag =
       payload.paymentMethod?.trim() ||
-      (payload.cardName ? "Apple Pay" : "Atalho");
+      (payload.notificationText || payload.notificationBody
+        ? "Notificação"
+        : payload.cardName
+          ? "Apple Pay"
+          : "Atalho");
     const taggedRawDescription = `[${methodTag} • ${spec.accountName}] ${cleanDescription}`;
 
     const classified = classifyTransaction(
@@ -285,8 +500,8 @@ export async function POST(request: Request) {
         accountId: account.id,
         institution: account.institution,
         date: txDate,
-        amount: payload.amount,
-        type: payload.type,
+        amount: resolvedAmount,
+        type: resolvedType,
         description: cleanDescription,
         rawDescription: taggedRawDescription,
         suggestedCategory: spec.suggestedCategory,
@@ -297,7 +512,7 @@ export async function POST(request: Request) {
 
     const finalExplanation = isUnspecified
       ? `Compra via ${methodTag} (${spec.accountName}) — clique em Especificar para detalhar o que foi`
-      : payload.cardName && !classified.ruleId
+      : (payload.cardName || payload.appName) && !classified.ruleId
         ? `Compra via ${methodTag} no ${spec.accountName}`
         : classified.explanation;
 
@@ -305,8 +520,8 @@ export async function POST(request: Request) {
       data: {
         accountId: account.id,
         date: txDate,
-        amount: payload.amount.toFixed(2),
-        type: payload.type,
+        amount: resolvedAmount.toFixed(2),
+        type: resolvedType,
         category: payload.category || classified.category,
         description: cleanDescription,
         rawDescription: taggedRawDescription,
@@ -330,6 +545,7 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         ok: true,
+        deduplicated: false,
         account: {
           institution: account.institution,
           name: account.name,

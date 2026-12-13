@@ -27,6 +27,7 @@ import { useCurrency } from "@/components/providers/currency-provider";
 import { useTheme } from "@/components/providers/theme-provider";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import packageJson from "../../../package.json";
 
 interface DashboardShellProps {
   userEmail: string;
@@ -149,6 +150,7 @@ export function DashboardShell({
           <div className="truncate font-medium text-foreground">{userEmail}</div>
           <div className="mt-0.5">USD/BRL ref.: R$ {usdBrlRate.toFixed(2)}</div>
           <div className="mt-0.5">Último sync: {formattedLastSync}</div>
+          <div className="mt-0.5">Versão: v{packageJson.version}</div>
         </div>
 
         <form action={signOutAction}>

@@ -95,6 +95,26 @@ interface ExpensesViewProps {
 }
 
 type PeriodFilter = "CURRENT_MONTH" | "LAST_30" | "LAST_90";
+type ExpenseScopeFilter = "ALL" | "OWN_MONEY" | "FATHER_CAIXA" | "FLASH_VR";
+
+const FLASH_MONTHLY_ALLOWANCE_BRL = 650;
+
+function classifyExpenseOrigin(
+  item: ExpenseItem,
+): Exclude<ExpenseScopeFilter, "ALL"> {
+  const haystack = `${item.institution} ${item.accountName}`.toLowerCase();
+  if (haystack.includes("caixa")) {
+    return "FATHER_CAIXA";
+  }
+  if (
+    haystack.includes("flash") ||
+    haystack.includes("benefits") ||
+    haystack.includes("vale")
+  ) {
+    return "FLASH_VR";
+  }
+  return "OWN_MONEY";
+}
 
 const CATEGORY_COLORS = [
   "#f43f5e",
@@ -165,6 +185,7 @@ export function ExpensesView({ creditCards, expenses }: ExpensesViewProps) {
   const { currency, convertFromBrl, formatMoney } = useCurrency();
   const [mounted, setMounted] = useState(false);
   const [period, setPeriod] = useState<PeriodFilter>("CURRENT_MONTH");
+  const [scope, setScope] = useState<ExpenseScopeFilter>("ALL");
   const [selectedMonthKey, setSelectedMonthKey] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
 
@@ -181,7 +202,7 @@ export function ExpensesView({ creditCards, expenses }: ExpensesViewProps) {
     setMounted(true);
   }, []);
 
-  const filteredExpenses = useMemo(() => {
+  const periodFilteredExpenses = useMemo(() => {
     const now = new Date();
     const currentYear = now.getUTCFullYear();
     const currentMonth = now.getUTCMonth();
@@ -202,6 +223,39 @@ export function ExpensesView({ creditCards, expenses }: ExpensesViewProps) {
       return period === "LAST_30" ? diffDays <= 30 : diffDays <= 90;
     });
   }, [expenses, period, selectedMonthKey]);
+
+  const originBreakdown = useMemo(() => {
+    let ownBrl = 0;
+    let caixaBrl = 0;
+    let flashBrl = 0;
+
+    for (const item of periodFilteredExpenses) {
+      const origin = classifyExpenseOrigin(item);
+      if (origin === "FATHER_CAIXA") {
+        caixaBrl += item.amountBrl;
+      } else if (origin === "FLASH_VR") {
+        flashBrl += item.amountBrl;
+      } else {
+        ownBrl += item.amountBrl;
+      }
+    }
+
+    return {
+      ownBrl,
+      caixaBrl,
+      flashBrl,
+      flashRemainingBrl: Math.max(0, FLASH_MONTHLY_ALLOWANCE_BRL - flashBrl),
+    };
+  }, [periodFilteredExpenses]);
+
+  const filteredExpenses = useMemo(() => {
+    if (scope === "ALL") {
+      return periodFilteredExpenses;
+    }
+    return periodFilteredExpenses.filter(
+      (item) => classifyExpenseOrigin(item) === scope,
+    );
+  }, [periodFilteredExpenses, scope]);
 
   const summary = useMemo(() => {
     let fixedBrl = 0;
@@ -519,6 +573,45 @@ export function ExpensesView({ creditCards, expenses }: ExpensesViewProps) {
               <TabsTrigger value="LAST_90">90 dias</TabsTrigger>
             </TabsList>
           </Tabs>
+        </div>
+      </div>
+
+      {/* Expense Origin / Scope Filter */}
+      <div className="flex flex-col gap-3 rounded-xl border bg-card p-3 sm:flex-row sm:items-center sm:justify-between">
+        <Tabs
+          value={scope}
+          onValueChange={(v) => setScope(v as ExpenseScopeFilter)}
+        >
+          <TabsList className="flex-wrap h-auto">
+            <TabsTrigger value="ALL">Todos os gastos</TabsTrigger>
+            <TabsTrigger value="OWN_MONEY">Meu dinheiro</TabsTrigger>
+            <TabsTrigger value="FATHER_CAIXA">Cartão Caixa (pai)</TabsTrigger>
+            <TabsTrigger value="FLASH_VR">Flash VR</TabsTrigger>
+          </TabsList>
+        </Tabs>
+
+        <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+          <span>
+            Meu bolso:{" "}
+            <strong className="text-foreground">
+              {formatMoney(originBreakdown.ownBrl)}
+            </strong>
+          </span>
+          <span>•</span>
+          <span>
+            Caixa (pai):{" "}
+            <strong className="text-foreground">
+              {formatMoney(originBreakdown.caixaBrl)}
+            </strong>
+          </span>
+          <span>•</span>
+          <span>
+            Flash VR:{" "}
+            <strong className="text-foreground">
+              {formatMoney(originBreakdown.flashBrl)}
+            </strong>{" "}
+            / {formatMoney(FLASH_MONTHLY_ALLOWANCE_BRL)}
+          </span>
         </div>
       </div>
 
