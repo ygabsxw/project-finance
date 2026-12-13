@@ -190,6 +190,37 @@ function getCurrentCycleStart(closingDay: number | null): Date {
   );
 }
 
+function getEffectiveMonthKey(item: {
+  dateIso: string;
+  type: TransactionType;
+  category: string;
+  accountOwnership: AccountOwnership;
+}): string {
+  const d = new Date(item.dateIso);
+  let year = d.getUTCFullYear();
+  let month = d.getUTCMonth(); // 0-indexed
+
+  if (item.type === TransactionType.INCOME && d.getUTCDate() >= 25) {
+    const normCat = item.category
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase();
+    const isMonthlySalaryOrBenefit =
+      normCat.includes("salario") ||
+      normCat.includes("salary") ||
+      item.accountOwnership === AccountOwnership.BENEFIT;
+    if (isMonthlySalaryOrBenefit) {
+      month += 1;
+      if (month > 11) {
+        month = 0;
+        year += 1;
+      }
+    }
+  }
+
+  return `${year}-${String(month + 1).padStart(2, "0")}`;
+}
+
 export function ExpensesView({
   accounts,
   creditCards,
@@ -222,21 +253,16 @@ export function ExpensesView({
 
   const periodFilteredTransactions = useMemo(() => {
     const now = new Date();
-    const currentYear = now.getUTCFullYear();
-    const currentMonth = now.getUTCMonth();
+    const currentMonthKey = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}`;
 
     return transactions.filter((item) => {
-      const d = new Date(item.dateIso);
       if (selectedMonthKey) {
-        const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
-        return key === selectedMonthKey;
+        return getEffectiveMonthKey(item) === selectedMonthKey;
       }
       if (period === "CURRENT_MONTH") {
-        return (
-          d.getUTCFullYear() === currentYear &&
-          d.getUTCMonth() === currentMonth
-        );
+        return getEffectiveMonthKey(item) === currentMonthKey;
       }
+      const d = new Date(item.dateIso);
       const diffDays = (now.getTime() - d.getTime()) / (1000 * 60 * 60 * 24);
       return period === "LAST_30" ? diffDays <= 30 : diffDays <= 90;
     });
@@ -272,7 +298,7 @@ export function ExpensesView({
             .normalize("NFD")
             .replace(/[\u0300-\u036f]/g, "")
             .toLowerCase();
-          if (normCat.includes("salario")) {
+          if (normCat.includes("salario") || normCat.includes("salary")) {
             salaryIncomeBrl += tx.amountBrl;
           } else if (
             normCat.includes("renda extra") ||
@@ -991,6 +1017,8 @@ export function ExpensesView({
             <strong className="text-foreground">Salário</strong> ou{" "}
             <strong className="text-foreground">Renda Extra</strong> com
             benefícios configurados (VR/VA), ignorando Pix avulsos e reembolsos.
+            Salários e benefícios recebidos a partir do dia 25 contam para a
+            competência do mês seguinte.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
