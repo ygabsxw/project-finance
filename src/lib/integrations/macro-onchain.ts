@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 
 const yahooFinance = new YahooFinance();
 const INDICATOR_TTL_MS = 24 * 60 * 60 * 1000;
+const UNAVAILABLE_TTL_MS = 15 * 60 * 1000;
 
 export interface MacroBcbData {
   available: boolean;
@@ -123,7 +124,13 @@ async function readOrComputeCached<T>(
 
   try {
     const fresh = await fetcher();
-    const expiresAt = new Date(Date.now() + INDICATOR_TTL_MS);
+    const isUnavailable =
+      typeof fresh === "object" &&
+      fresh !== null &&
+      "available" in fresh &&
+      (fresh as { available?: unknown }).available === false;
+    const ttlMs = isUnavailable ? UNAVAILABLE_TTL_MS : INDICATOR_TTL_MS;
+    const expiresAt = new Date(Date.now() + ttlMs);
     await prisma.marketIndicatorCache.upsert({
       where: { key },
       update: {
@@ -179,23 +186,12 @@ const onChainSchema = z.object({
   signal: z.enum(["UNDERVALUED", "FAIR", "OVERHEATED", "UNAVAILABLE"]),
 });
 
-const tesouroApiSchema = z.object({
-  response: z.object({
-    TrsrBdTradgList: z.array(
-      z.object({
-        TrsrBd: z
-          .object({
-            nm: z.string(),
-            anulInvstmtRate: z.coerce.number().optional(),
-            minInvstmtAmt: z.coerce.number().optional(),
-            untrInvstmtVal: z.coerce.number().optional(),
-            mtrtyDt: z.string().optional(),
-          })
-          .passthrough(),
-      }),
-    ),
+const brasilApiTaxasSchema = z.array(
+  z.object({
+    nome: z.string(),
+    valor: z.coerce.number(),
   }),
-});
+);
 
 const tesouroCacheSchema = z.object({
   available: z.boolean(),
@@ -221,6 +217,77 @@ const usTreasuryCacheSchema = z.object({
   source: z.enum(["yahoo_irx", "fallback"]),
 });
 
+function parsePtBrNumber(raw: string | undefined): number | null {
+  if (!raw) return null;
+  const normalized = raw.trim().replace(/\./g, "").replace(",", ".");
+  const parsed = Number(normalized);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function toIsoDateFromBr(raw: string | undefined): {
+  iso: string | null;
+  year: string | null;
+} {
+  if (!raw) return { iso: null, year: null };
+  const match = raw.trim().match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if (!match) return { iso: null, year: null };
+  return {
+    iso: `${match[3]}-${match[2]}-${match[1]}`,
+    year: match[3],
+  };
+}
+
+async function fetchFirstBytes(
+  url: string,
+  maxBytes = 8192,
+): Promise<string | null> {
+  const res = await fetch(url, {
+    signal: AbortSignal.timeout(8000),
+    headers: {
+      Range: `bytes=0-${maxBytes - 1}`,
+      "User-Agent": "Mozilla/5.0 (compatible; WealthHubBot/1.0)",
+      Accept: "text/csv,text/plain,*/*",
+    },
+    next: { revalidate: 0 },
+  });
+
+  if (!res.ok && res.status !== 206) {
+    return null;
+  }
+
+  if (!res.body) {
+    const text = await res.text();
+    return text.slice(0, maxBytes);
+  }
+
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+
+  while (totalBytes < maxBytes) {
+    const { done, value } = await reader.read();
+    if (done || !value) break;
+    const remaining = maxBytes - totalBytes;
+    const slice =
+      value.byteLength > remaining ? value.subarray(0, remaining) : value;
+    chunks.push(slice);
+    totalBytes += slice.byteLength;
+    if (totalBytes >= maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      break;
+    }
+  }
+
+  const combined = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  return new TextDecoder("utf-8").decode(combined);
+}
+
 async function fetchTesouroDiretoLive(): Promise<TesouroDiretoData> {
   const unavailable: TesouroDiretoData = {
     available: false,
@@ -232,32 +299,49 @@ async function fetchTesouroDiretoLive(): Promise<TesouroDiretoData> {
   };
 
   try {
-    const res = await fetch(
-      "https://www.tesourodireto.com.br/json/br/com/b3/tesourodireto/service/api/treasurybondsinfo.json",
-      {
-        signal: AbortSignal.timeout(7000),
-        headers: {
-          "User-Agent": "Mozilla/5.0 (compatible; WealthHubBot/1.0)",
-          Accept: "application/json",
-        },
-        next: { revalidate: 0 },
-      },
+    const csvChunk = await fetchFirstBytes(
+      "https://www.tesourotransparente.gov.br/ckan/dataset/df56aa42-484a-4a59-8184-7676580c81e3/resource/796d2059-14e9-44e3-80c9-2d9e30b405c1/download/precotaxatesourodireto.csv",
+      8192,
     );
-    if (!res.ok) return unavailable;
+    if (!csvChunk) return unavailable;
 
-    const json: unknown = await res.json();
-    const parsed = tesouroApiSchema.safeParse(json);
-    if (!parsed.success) return unavailable;
+    const rawLines = csvChunk.split(/\r?\n/);
+    // Drop the last potentially truncated line unless the chunk ended on a newline
+    if (!csvChunk.endsWith("\n") && rawLines.length > 1) {
+      rawLines.pop();
+    }
 
+    let latestBaseDate: string | null = null;
     const allBonds: Array<TesouroBondItem & { hasSemiannual: boolean }> = [];
-    for (const entry of parsed.data.response.TrsrBdTradgList) {
-      const bond = entry.TrsrBd;
-      const name = bond.nm.trim();
-      const lower = name.toLowerCase();
-      if (lower.includes("renda+") || lower.includes("educa+")) continue;
 
-      const rate = bond.anulInvstmtRate;
-      if (typeof rate !== "number" || !Number.isFinite(rate) || rate <= 0) {
+    for (const rawLine of rawLines) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith("Tipo Titulo")) continue;
+
+      const cols = line.split(";");
+      if (cols.length < 6) continue;
+
+      const tipoTitulo = cols[0].trim();
+      const dataVencimento = cols[1].trim();
+      const dataBase = cols[2].trim();
+      const taxaCompra = parsePtBrNumber(cols[3]);
+      const puCompra = parsePtBrNumber(cols[5]);
+
+      if (!dataBase || taxaCompra === null || taxaCompra <= 0) continue;
+
+      if (latestBaseDate === null) {
+        latestBaseDate = dataBase;
+      } else if (dataBase !== latestBaseDate) {
+        // CSV is sorted newest-first; once Data Base changes, the latest day is complete
+        break;
+      }
+
+      const lower = tipoTitulo.toLowerCase();
+      if (
+        lower.includes("renda+") ||
+        lower.includes("educa+") ||
+        lower.includes("igpm+")
+      ) {
         continue;
       }
 
@@ -268,26 +352,22 @@ async function fetchTesouroDiretoLive(): Promise<TesouroDiretoData> {
 
       if (!category) continue;
 
-      const minAmt =
-        typeof bond.minInvstmtAmt === "number" &&
-        Number.isFinite(bond.minInvstmtAmt) &&
-        bond.minInvstmtAmt > 0
-          ? Number(bond.minInvstmtAmt.toFixed(2))
-          : null;
-      const unitVal =
-        typeof bond.untrInvstmtVal === "number" &&
-        Number.isFinite(bond.untrInvstmtVal) &&
-        bond.untrInvstmtVal > 0
-          ? Number(bond.untrInvstmtVal.toFixed(2))
-          : null;
+      const { iso: maturityIso, year: maturityYear } =
+        toIsoDateFromBr(dataVencimento);
+      const displayName = maturityYear
+        ? `${tipoTitulo} ${maturityYear}`
+        : tipoTitulo;
 
       allBonds.push({
-        name,
+        name: displayName,
         category,
-        annualRatePct: Number(rate.toFixed(2)),
-        minInvestmentBrl: minAmt,
-        unitPriceBrl: unitVal,
-        maturityDate: bond.mtrtyDt ?? null,
+        annualRatePct: Number(taxaCompra.toFixed(2)),
+        minInvestmentBrl: null,
+        unitPriceBrl:
+          puCompra !== null && puCompra > 0
+            ? Number(puCompra.toFixed(2))
+            : null,
+        maturityDate: maturityIso,
         hasSemiannual: lower.includes("semestrais"),
       });
     }
@@ -363,76 +443,112 @@ async function fetchUsTreasuryLive(): Promise<UsTreasuryData> {
   };
 }
 
-async function fetchBcbMacroLive(): Promise<MacroBcbData> {
+async function fetchBrasilApiMacroFallback(): Promise<MacroBcbData | null> {
   try {
-    const [selicRes, ipcaRes] = await Promise.all([
-      fetch(
-        "https://api.bcb.gov.br/dados/serie/bcdata.sgs.432/dados/ultimos/1?formato=json",
-        { signal: AbortSignal.timeout(8000) },
-      ),
-      fetch(
-        "https://api.bcb.gov.br/dados/serie/bcdata.sgs.433/dados/ultimos/12?formato=json",
-        { signal: AbortSignal.timeout(8000) },
-      ),
-    ]);
+    const res = await fetch("https://brasilapi.com.br/api/taxas/v1", {
+      signal: AbortSignal.timeout(7000),
+      next: { revalidate: 0 },
+    });
+    if (!res.ok) return null;
 
-    if (!selicRes.ok || !ipcaRes.ok) {
-      return {
-        available: false,
-        selicMetaPct: 0,
-        ipca12mPct: 0,
-        realInterestRatePct: 0,
-        referenceDate: null,
-      };
-    }
+    const parsed = brasilApiTaxasSchema.safeParse(await res.json());
+    if (!parsed.success) return null;
 
-    const selicParsed = bcbEntrySchema.safeParse(await selicRes.json());
-    const ipcaParsed = bcbEntrySchema.safeParse(await ipcaRes.json());
+    const selicEntry = parsed.data.find(
+      (item) => item.nome.trim().toLowerCase() === "selic",
+    );
+    const ipcaEntry = parsed.data.find(
+      (item) => item.nome.trim().toLowerCase() === "ipca",
+    );
 
     if (
-      !selicParsed.success ||
-      selicParsed.data.length === 0 ||
-      !ipcaParsed.success ||
-      ipcaParsed.data.length === 0
+      !selicEntry ||
+      !ipcaEntry ||
+      !Number.isFinite(selicEntry.valor) ||
+      !Number.isFinite(ipcaEntry.valor)
     ) {
-      return {
-        available: false,
-        selicMetaPct: 0,
-        ipca12mPct: 0,
-        realInterestRatePct: 0,
-        referenceDate: null,
-      };
+      return null;
     }
 
-    const selicMetaPct = selicParsed.data[selicParsed.data.length - 1].valor;
-    const referenceDate = selicParsed.data[selicParsed.data.length - 1].data;
-
-    // Compound last 12 monthly IPCA variations (%)
-    const compounded = ipcaParsed.data.reduce(
-      (acc, entry) => acc * (1 + entry.valor / 100),
-      1,
-    );
-    const ipca12mPct = Number(((compounded - 1) * 100).toFixed(2));
+    const selicMetaPct = Number(selicEntry.valor.toFixed(2));
+    const ipca12mPct = Number(ipcaEntry.valor.toFixed(2));
     const realInterestRatePct = Number(
       (((1 + selicMetaPct / 100) / (1 + ipca12mPct / 100) - 1) * 100).toFixed(2),
     );
 
     return {
       available: true,
-      selicMetaPct: Number(selicMetaPct.toFixed(2)),
+      selicMetaPct,
       ipca12mPct,
       realInterestRatePct,
-      referenceDate,
+      referenceDate: "BrasilAPI",
     };
   } catch {
-    return {
-      available: false,
-      selicMetaPct: 0,
-      ipca12mPct: 0,
-      realInterestRatePct: 0,
-      referenceDate: null,
-    };
+    return null;
   }
+}
+
+async function fetchBcbMacroLive(): Promise<MacroBcbData> {
+  try {
+    const [selicRes, ipcaRes] = await Promise.all([
+      fetch(
+        "https://api.bcb.gov.br/dados/serie/bcdata.sgs.432/dados/ultimos/1?formato=json",
+        { signal: AbortSignal.timeout(6000) },
+      ),
+      fetch(
+        "https://api.bcb.gov.br/dados/serie/bcdata.sgs.433/dados/ultimos/12?formato=json",
+        { signal: AbortSignal.timeout(6000) },
+      ),
+    ]);
+
+    if (selicRes.ok && ipcaRes.ok) {
+      const selicParsed = bcbEntrySchema.safeParse(await selicRes.json());
+      const ipcaParsed = bcbEntrySchema.safeParse(await ipcaRes.json());
+
+      if (
+        selicParsed.success &&
+        selicParsed.data.length > 0 &&
+        ipcaParsed.success &&
+        ipcaParsed.data.length > 0
+      ) {
+        const selicMetaPct = selicParsed.data[selicParsed.data.length - 1].valor;
+        const referenceDate = selicParsed.data[selicParsed.data.length - 1].data;
+
+        // Compound last 12 monthly IPCA variations (%)
+        const compounded = ipcaParsed.data.reduce(
+          (acc, entry) => acc * (1 + entry.valor / 100),
+          1,
+        );
+        const ipca12mPct = Number(((compounded - 1) * 100).toFixed(2));
+        const realInterestRatePct = Number(
+          (((1 + selicMetaPct / 100) / (1 + ipca12mPct / 100) - 1) * 100).toFixed(2),
+        );
+
+        return {
+          available: true,
+          selicMetaPct: Number(selicMetaPct.toFixed(2)),
+          ipca12mPct,
+          realInterestRatePct,
+          referenceDate,
+        };
+      }
+    }
+  } catch {
+    // Try BrasilAPI fallback below
+  }
+
+  const brasilApiFallback = await fetchBrasilApiMacroFallback();
+  if (brasilApiFallback) {
+    return brasilApiFallback;
+  }
+
+  return {
+    available: false,
+    selicMetaPct: 0,
+    ipca12mPct: 0,
+    realInterestRatePct: 0,
+    referenceDate: null,
+  };
 }
 
 function classifyMayerZone(mayer: number): MayerZone {
@@ -623,7 +739,12 @@ export async function getAllMarketIndicators(options?: {
 
   const [macro, mayer, fearAndGreed, onChain, tesouroDireto, usTreasury] =
     await Promise.all([
-      readOrComputeCached("MACRO:BCB", macroSchema, forceRefresh, fetchBcbMacroLive),
+      readOrComputeCached(
+        "MACRO:BCB:V2",
+        macroSchema,
+        forceRefresh,
+        fetchBcbMacroLive,
+      ),
       readOrComputeCached(
         "CRYPTO:MAYER_200D",
         mayerSchema,
@@ -643,7 +764,7 @@ export async function getAllMarketIndicators(options?: {
         fetchOnChainLive,
       ),
       readOrComputeCached(
-        "MACRO:TESOURO_DIRETO",
+        "MACRO:TESOURO_DIRETO:V2",
         tesouroCacheSchema,
         forceRefresh,
         fetchTesouroDiretoLive,

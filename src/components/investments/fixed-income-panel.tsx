@@ -5,7 +5,6 @@ import {
   Calculator,
   Landmark,
   Percent,
-  ShieldCheck,
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Badge } from "@/components/ui/badge";
@@ -18,6 +17,13 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { formatCurrency } from "@/lib/format";
 import type { AllMarketIndicators } from "@/lib/integrations/macro-onchain";
 
@@ -104,6 +110,93 @@ interface FixedIncomeOpportunityCard {
   rationale: string;
 }
 
+type ComparatorInstrumentKind =
+  | "CDI_TAXED"
+  | "CDI_EXEMPT"
+  | "IPCA_TAXED"
+  | "IPCA_EXEMPT"
+  | "PRE_TAXED"
+  | "PRE_EXEMPT";
+
+interface ComparatorSlot {
+  id: string;
+  label: string;
+  kind: ComparatorInstrumentKind;
+  rateInput: string;
+}
+
+const COMPARATOR_KIND_OPTIONS: Array<{
+  value: ComparatorInstrumentKind;
+  label: string;
+  rateSuffix: string;
+  taxExempt: boolean;
+  step: number;
+}> = [
+  {
+    value: "CDI_TAXED",
+    label: "CDB / Tesouro (% CDI)",
+    rateSuffix: "% CDI",
+    taxExempt: false,
+    step: 1,
+  },
+  {
+    value: "CDI_EXEMPT",
+    label: "LCI / LCA (% CDI)",
+    rateSuffix: "% CDI",
+    taxExempt: true,
+    step: 1,
+  },
+  {
+    value: "IPCA_TAXED",
+    label: "Tesouro / CDB IPCA+",
+    rateSuffix: "IPCA + %",
+    taxExempt: false,
+    step: 0.1,
+  },
+  {
+    value: "IPCA_EXEMPT",
+    label: "CRI / CRA / Debênture IPCA+",
+    rateSuffix: "IPCA + %",
+    taxExempt: true,
+    step: 0.1,
+  },
+  {
+    value: "PRE_TAXED",
+    label: "CDB / Tesouro Prefixado",
+    rateSuffix: "% a.a.",
+    taxExempt: false,
+    step: 0.1,
+  },
+  {
+    value: "PRE_EXEMPT",
+    label: "LCI / LCA Prefixada",
+    rateSuffix: "% a.a.",
+    taxExempt: true,
+    step: 0.1,
+  },
+];
+
+function getDefaultRateForKind(
+  kind: ComparatorInstrumentKind,
+  tesouroIpca?: number | null,
+  tesouroPre?: number | null,
+): string {
+  switch (kind) {
+    case "CDI_TAXED":
+      return "102";
+    case "CDI_EXEMPT":
+      return "90";
+    case "IPCA_TAXED":
+      return tesouroIpca ? tesouroIpca.toFixed(2) : "6.50";
+    case "IPCA_EXEMPT":
+      return tesouroIpca ? Math.max(5, tesouroIpca - 0.3).toFixed(2) : "6.20";
+    case "PRE_TAXED":
+      return tesouroPre ? tesouroPre.toFixed(2) : "13.80";
+    case "PRE_EXEMPT":
+      return "12.00";
+  }
+}
+
 export function FixedIncomePanel({ indicators }: FixedIncomePanelProps) {
   const macro = indicators?.macro;
   const tesouro = indicators?.tesouroDireto;
@@ -118,84 +211,107 @@ export function FixedIncomePanel({ indicators }: FixedIncomePanelProps) {
 
   const [days, setDays] = useState<number>(730);
   const [principalInput, setPrincipalInput] = useState<string>("10000");
-  const [cdbPctCdiInput, setCdbPctCdiInput] = useState<string>("102");
-  const [lciPctCdiInput, setLciPctCdiInput] = useState<string>("90");
-  const [ipcaSpreadInput, setIpcaSpreadInput] = useState<string>(() =>
-    tesouro?.ipcaPlusRatePct ? tesouro.ipcaPlusRatePct.toFixed(2) : "6.5",
-  );
-  const [ipcaTaxExempt, setIpcaTaxExempt] = useState<boolean>(false);
+  const [slots, setSlots] = useState<ComparatorSlot[]>(() => [
+    { id: "slot-1", label: "Opção 1", kind: "CDI_TAXED", rateInput: "102" },
+    { id: "slot-2", label: "Opção 2", kind: "CDI_EXEMPT", rateInput: "90" },
+    {
+      id: "slot-3",
+      label: "Opção 3",
+      kind: "IPCA_TAXED",
+      rateInput: tesouro?.ipcaPlusRatePct
+        ? tesouro.ipcaPlusRatePct.toFixed(2)
+        : "6.50",
+    },
+  ]);
+
+  function handleSlotKindChange(slotId: string, kind: ComparatorInstrumentKind) {
+    setSlots((prev) =>
+      prev.map((slot) =>
+        slot.id === slotId
+          ? {
+              ...slot,
+              kind,
+              rateInput: getDefaultRateForKind(
+                kind,
+                tesouro?.ipcaPlusRatePct,
+                tesouro?.prefixadoRatePct,
+              ),
+            }
+          : slot,
+      ),
+    );
+  }
+
+  function handleSlotRateChange(slotId: string, rateInput: string) {
+    setSlots((prev) =>
+      prev.map((slot) => (slot.id === slotId ? { ...slot, rateInput } : slot)),
+    );
+  }
 
   const comparison = useMemo(() => {
     const principal = Math.max(100, Number(principalInput) || 10000);
-    const cdbPctCdi = Math.max(0, Number(cdbPctCdiInput) || 100);
-    const lciPctCdi = Math.max(0, Number(lciPctCdiInput) || 90);
-    const ipcaSpread = Math.max(0, Number(ipcaSpreadInput) || 6.5);
-
     const irRate = getRegressiveIrRate(days);
-    const cdbGrossPct = cdiPct * (cdbPctCdi / 100);
-    const lciGrossPct = cdiPct * (lciPctCdi / 100);
-    const ipcaCombinedPct =
-      ((1 + ipcaPct / 100) * (1 + ipcaSpread / 100) - 1) * 100;
 
-    const cdbResult = simulateFixedIncomeInstrument({
-      id: "cdb",
-      name: `CDB / Tesouro (${cdbPctCdi.toFixed(0)}% CDI)`,
-      taxLabel: `IR ${(irRate * 100).toFixed(1).replace(".", ",")}%`,
-      grossAnnualPct: cdbGrossPct,
-      principal,
-      days,
-      taxExempt: false,
-      ipcaPct,
+    const rows = slots.map((slot) => {
+      const meta =
+        COMPARATOR_KIND_OPTIONS.find((opt) => opt.value === slot.kind) ??
+        COMPARATOR_KIND_OPTIONS[0];
+      const numericRate = Math.max(0, Number(slot.rateInput) || 0);
+
+      let grossAnnualPct = 0;
+      let displayName = meta.label;
+
+      if (slot.kind === "CDI_TAXED" || slot.kind === "CDI_EXEMPT") {
+        grossAnnualPct = cdiPct * (numericRate / 100);
+        displayName = `${slot.kind === "CDI_EXEMPT" ? "LCI / LCA" : "CDB / Tesouro"} (${numericRate.toFixed(0)}% CDI)`;
+      } else if (slot.kind === "IPCA_TAXED" || slot.kind === "IPCA_EXEMPT") {
+        grossAnnualPct =
+          ((1 + ipcaPct / 100) * (1 + numericRate / 100) - 1) * 100;
+        displayName = `${slot.kind === "IPCA_EXEMPT" ? "CRI/CRA/Deb." : "Tesouro/CDB"} IPCA+ ${numericRate.toFixed(2)}%`;
+      } else {
+        grossAnnualPct = numericRate;
+        displayName = `${slot.kind === "PRE_EXEMPT" ? "LCI/LCA Pré" : "Prefixado"} ${numericRate.toFixed(2)}% a.a.`;
+      }
+
+      const result = simulateFixedIncomeInstrument({
+        id: slot.id,
+        name: displayName,
+        taxLabel: meta.taxExempt
+          ? "Isento de IR"
+          : `IR ${(irRate * 100).toFixed(1).replace(".", ",")}%`,
+        grossAnnualPct,
+        principal,
+        days,
+        taxExempt: meta.taxExempt,
+        ipcaPct,
+      });
+
+      return {
+        slot,
+        meta,
+        result,
+      };
     });
 
-    const lciResult = simulateFixedIncomeInstrument({
-      id: "lci",
-      name: `LCI / LCA (${lciPctCdi.toFixed(0)}% CDI)`,
-      taxLabel: "Isento de IR",
-      grossAnnualPct: lciGrossPct,
-      principal,
-      days,
-      taxExempt: true,
-      ipcaPct,
-    });
-
-    const ipcaResult = simulateFixedIncomeInstrument({
-      id: "ipca",
-      name: `${ipcaTaxExempt ? "CRI/CRA/Debênture" : "Tesouro"} IPCA+ ${ipcaSpread.toFixed(1)}%`,
-      taxLabel: ipcaTaxExempt
-        ? "Isento de IR"
-        : `IR ${(irRate * 100).toFixed(1).replace(".", ",")}%`,
-      grossAnnualPct: ipcaCombinedPct,
-      principal,
-      days,
-      taxExempt: ipcaTaxExempt,
-      ipcaPct,
-    });
-
-    const rows = [cdbResult, lciResult, ipcaResult];
     const bestNet = rows.reduce((best, item) =>
-      item.netProfitBrl > best.netProfitBrl ? item : best,
+      item.result.netProfitBrl > best.result.netProfitBrl ? item : best,
     );
 
-    const equivalentCdbForLci = lciPctCdi / (1 - irRate);
+    const exemptCdiSlot = slots.find((s) => s.kind === "CDI_EXEMPT");
+    const refLciPct = exemptCdiSlot
+      ? Math.max(1, Number(exemptCdiSlot.rateInput) || 90)
+      : 90;
+    const equivalentCdbForLci = refLciPct / (1 - irRate);
 
     return {
       principal,
       irRate,
       rows,
-      bestId: bestNet.id,
+      bestId: bestNet.result.id,
+      refLciPct,
       equivalentCdbForLci,
     };
-  }, [
-    cdiPct,
-    cdbPctCdiInput,
-    days,
-    ipcaPct,
-    ipcaSpreadInput,
-    ipcaTaxExempt,
-    lciPctCdiInput,
-    principalInput,
-  ]);
+  }, [cdiPct, days, ipcaPct, principalInput, slots]);
 
   const macroRecommendations = useMemo<FixedIncomeOpportunityCard[]>(() => {
     const irLong = 0.15;
@@ -394,6 +510,10 @@ export function FixedIncomePanel({ indicators }: FixedIncomePanelProps) {
                           <div className="text-[11px] text-muted-foreground">
                             Mín.: {formatCurrency(bond.minInvestmentBrl, "BRL")}
                           </div>
+                        ) : bond.unitPriceBrl !== null ? (
+                          <div className="text-[11px] text-muted-foreground">
+                            PU: {formatCurrency(bond.unitPriceBrl, "BRL")}
+                          </div>
                         ) : null}
                       </div>
                       <Badge
@@ -416,15 +536,15 @@ export function FixedIncomePanel({ indicators }: FixedIncomePanelProps) {
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
             <Calculator className="h-4 w-4 text-sky-600 dark:text-sky-400" />
-            Comparador Líquido: CDB / Tesouro vs LCI/LCA vs IPCA+
+            Comparador Líquido de Renda Fixa
           </CardTitle>
           <CardDescription>
-            Simula a tabela regressiva do IR (22,5% até 180d • 20,0% 181–360d • 17,5% 361–720d • 15,0% &gt;720d) e calcula a equivalência líquida real.
+            Escolha livremente os 3 tipos de título (Pós % CDI, IPCA+ ou Prefixado — tributados ou isentos) e compare o retorno líquido com a tabela regressiva do IR.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <div className="space-y-1">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div className="w-full space-y-1 sm:w-48">
               <label className="text-xs font-medium text-muted-foreground">
                 Valor Aplicado (BRL)
               </label>
@@ -437,50 +557,6 @@ export function FixedIncomePanel({ indicators }: FixedIncomePanelProps) {
               />
             </div>
 
-            <div className="space-y-1">
-              <label className="text-xs font-medium text-muted-foreground">
-                CDB / Tesouro (% do CDI)
-              </label>
-              <Input
-                type="number"
-                min={50}
-                max={200}
-                step={1}
-                value={cdbPctCdiInput}
-                onChange={(e) => setCdbPctCdiInput(e.target.value)}
-              />
-            </div>
-
-            <div className="space-y-1">
-              <label className="text-xs font-medium text-muted-foreground">
-                LCI / LCA Isenta (% do CDI)
-              </label>
-              <Input
-                type="number"
-                min={50}
-                max={150}
-                step={1}
-                value={lciPctCdiInput}
-                onChange={(e) => setLciPctCdiInput(e.target.value)}
-              />
-            </div>
-
-            <div className="space-y-1">
-              <label className="text-xs font-medium text-muted-foreground">
-                IPCA+ (Spread % a.a.)
-              </label>
-              <Input
-                type="number"
-                min={0}
-                max={20}
-                step={0.1}
-                value={ipcaSpreadInput}
-                onChange={(e) => setIpcaSpreadInput(e.target.value)}
-              />
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="mr-1 text-xs font-medium text-muted-foreground">
                 Prazo:
@@ -497,25 +573,17 @@ export function FixedIncomePanel({ indicators }: FixedIncomePanelProps) {
                 </Button>
               ))}
             </div>
-
-            <Button
-              type="button"
-              size="sm"
-              variant={ipcaTaxExempt ? "default" : "outline"}
-              onClick={() => setIpcaTaxExempt((prev) => !prev)}
-            >
-              <ShieldCheck className="mr-1.5 h-3.5 w-3.5" />
-              {ipcaTaxExempt
-                ? "IPCA+: Isento (CRI/CRA/Debênture)"
-                : "IPCA+: Tributado (Tesouro IPCA+)"}
-            </Button>
           </div>
 
           <div className="rounded-lg border border-sky-500/30 bg-sky-500/5 px-3 py-2 text-xs text-muted-foreground">
             <span className="font-medium text-foreground">
               Regra de Equivalência no prazo ({days} dias • IR {(comparison.irRate * 100).toFixed(1).replace(".", ",")}%):
             </span>{" "}
-            uma LCI/LCA de <span className="font-semibold text-foreground">{lciPctCdiInput || 90}% CDI</span> rende o mesmo no bolso que um CDB de{" "}
+            uma LCI/LCA isenta de{" "}
+            <span className="font-semibold text-foreground">
+              {comparison.refLciPct.toFixed(0)}% CDI
+            </span>{" "}
+            rende o mesmo no bolso que um CDB de{" "}
             <span className="font-semibold text-emerald-600 dark:text-emerald-400">
               {comparison.equivalentCdbForLci.toFixed(1)}% do CDI
             </span>
@@ -523,7 +591,7 @@ export function FixedIncomePanel({ indicators }: FixedIncomePanelProps) {
           </div>
 
           <div className="grid gap-3 lg:grid-cols-3">
-            {comparison.rows.map((row) => {
+            {comparison.rows.map(({ slot, meta, result: row }) => {
               const isWinner = row.id === comparison.bestId;
               return (
                 <div
@@ -534,9 +602,11 @@ export function FixedIncomePanel({ indicators }: FixedIncomePanelProps) {
                       : "bg-card"
                   }`}
                 >
-                  <div className="space-y-1">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-sm font-semibold">{row.name}</span>
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-muted-foreground">
+                        {slot.label}
+                      </span>
                       <Badge variant={isWinner ? "default" : "outline"}>
                         {isWinner ? (
                           <span className="inline-flex items-center gap-1">
@@ -548,12 +618,64 @@ export function FixedIncomePanel({ indicators }: FixedIncomePanelProps) {
                         )}
                       </Badge>
                     </div>
-                    <p className="text-xs text-muted-foreground">
-                      Bruto: {row.grossAnnualPct.toFixed(2)}% a.a. • {row.taxLabel}
-                    </p>
+
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-5">
+                      <div className="sm:col-span-3">
+                        <Select
+                          value={slot.kind}
+                          onValueChange={(value) =>
+                            handleSlotKindChange(
+                              slot.id,
+                              value as ComparatorInstrumentKind,
+                            )
+                          }
+                        >
+                          <SelectTrigger className="h-8 text-xs">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {COMPARATOR_KIND_OPTIONS.map((option) => (
+                              <SelectItem
+                                key={option.value}
+                                value={option.value}
+                                className="text-xs"
+                              >
+                                {option.label}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+
+                      <div className="relative sm:col-span-2">
+                        <Input
+                          type="number"
+                          min={0}
+                          max={250}
+                          step={meta.step}
+                          value={slot.rateInput}
+                          onChange={(e) =>
+                            handleSlotRateChange(slot.id, e.target.value)
+                          }
+                          aria-label={`Taxa ${slot.label}`}
+                          className="h-8 text-right text-xs"
+                        />
+                        <div className="mt-0.5 text-right text-[10px] text-muted-foreground">
+                          {meta.rateSuffix}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="pt-0.5">
+                      <div className="text-sm font-semibold">{row.name}</div>
+                      <p className="text-xs text-muted-foreground">
+                        Bruto: {row.grossAnnualPct.toFixed(2)}% a.a. •{" "}
+                        {row.taxLabel}
+                      </p>
+                    </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2 text-xs">
+                  <div className="grid grid-cols-2 gap-2 border-t pt-2.5 text-xs">
                     <div>
                       <div className="text-muted-foreground">Lucro Líquido</div>
                       <div className="font-semibold text-emerald-600 dark:text-emerald-400">
