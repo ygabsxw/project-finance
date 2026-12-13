@@ -46,7 +46,7 @@ const NAV_ITEMS = [
   { href: "/transacoes", label: "Transações", icon: ArrowLeftRight },
   { href: "/investimentos", label: "Investimentos", icon: PieChart },
   { href: "/analise-cripto", label: "Análise Cripto", icon: LineChart },
-  { href: "/regras", label: "Regras & Orçamentos", icon: SlidersHorizontal },
+  { href: "/regras", label: "Regras & Ajustes", icon: SlidersHorizontal },
 ] as const;
 
 const MOBILE_BOTTOM_NAV = [

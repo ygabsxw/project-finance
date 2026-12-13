@@ -25,7 +25,7 @@ export default async function RulesAndBudgetsPage() {
     Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1, 0, 0, 0, 0),
   );
 
-  const [rules, budgets, currentMonthExpenses] = await Promise.all([
+  const [rules, budgets, currentMonthExpenses, accounts] = await Promise.all([
     prisma.classificationRule.findMany({
       orderBy: [{ priority: "desc" }, { createdAt: "desc" }],
     }),
@@ -42,6 +42,9 @@ export default async function RulesAndBudgetsPage() {
         category: true,
         amount: true,
       },
+    }),
+    prisma.account.findMany({
+      orderBy: [{ institution: "asc" }, { name: "asc" }],
     }),
   ]);
 
@@ -75,6 +78,16 @@ export default async function RulesAndBudgetsPage() {
         category: b.category,
         monthlyLimit: toNumber(b.monthlyLimit),
         currentSpentBrl: spentByCategory.get(b.category) ?? 0,
+      }))}
+      accounts={accounts.map((acc) => ({
+        id: acc.id,
+        name: acc.name,
+        institution: acc.institution,
+        type: acc.type,
+        currency: acc.currency,
+        ownership: acc.ownership,
+        monthlyAllowance:
+          acc.monthlyAllowance !== null ? toNumber(acc.monthlyAllowance) : null,
       }))}
     />
   );

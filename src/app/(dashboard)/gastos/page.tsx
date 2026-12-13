@@ -17,9 +17,8 @@ export default async function ExpensesPage() {
     throw error;
   }
 
-  const [creditCards, flowTransactions, latestSnapshot] = await Promise.all([
+  const [allAccounts, flowTransactions, latestSnapshot] = await Promise.all([
     prisma.account.findMany({
-      where: { type: AccountType.CREDIT_CARD },
       orderBy: [{ institution: "asc" }, { name: "asc" }],
     }),
     prisma.transaction.findMany({
@@ -39,6 +38,7 @@ export default async function ExpensesPage() {
             name: true,
             institution: true,
             type: true,
+            ownership: true,
             currency: true,
           },
         },
@@ -55,20 +55,47 @@ export default async function ExpensesPage() {
     ? toNumber(latestSnapshot.usdBrlRate)
     : 5.7;
 
+  const creditCards = allAccounts
+    .filter((acc) => acc.type === AccountType.CREDIT_CARD)
+    .map((card) => ({
+      id: card.id,
+      name: card.name,
+      institution: card.institution,
+      balance: toNumber(card.balance),
+      creditLimit:
+        card.creditLimit !== null ? toNumber(card.creditLimit) : null,
+      closingDay: card.closingDay,
+      dueDay: card.dueDay,
+      currency: card.currency,
+      ownership: card.ownership,
+      lastSyncIso: card.lastSyncAt?.toISOString() ?? null,
+    }));
+
+  const accountProfiles = allAccounts.map((acc) => {
+    const rawAllowance =
+      acc.monthlyAllowance !== null ? toNumber(acc.monthlyAllowance) : null;
+    const allowanceBrl =
+      rawAllowance !== null
+        ? acc.currency.toUpperCase() === "USD"
+          ? rawAllowance * usdBrlRate
+          : rawAllowance
+        : null;
+
+    return {
+      id: acc.id,
+      name: acc.name,
+      institution: acc.institution,
+      type: acc.type,
+      ownership: acc.ownership,
+      monthlyAllowanceBrl: allowanceBrl,
+      currency: acc.currency,
+    };
+  });
+
   return (
     <ExpensesView
-      creditCards={creditCards.map((card) => ({
-        id: card.id,
-        name: card.name,
-        institution: card.institution,
-        balance: toNumber(card.balance),
-        creditLimit:
-          card.creditLimit !== null ? toNumber(card.creditLimit) : null,
-        closingDay: card.closingDay,
-        dueDay: card.dueDay,
-        currency: card.currency,
-        lastSyncIso: card.lastSyncAt?.toISOString() ?? null,
-      }))}
+      accounts={accountProfiles}
+      creditCards={creditCards}
       transactions={flowTransactions.map((tx) => {
         const rawAmount = Math.abs(toNumber(tx.amount));
         const amountBrl =
@@ -82,6 +109,7 @@ export default async function ExpensesPage() {
           accountName: tx.account.name,
           institution: tx.account.institution,
           accountType: tx.account.type,
+          accountOwnership: tx.account.ownership,
           currency: tx.account.currency,
           dateIso: tx.date.toISOString(),
           amountBrl,

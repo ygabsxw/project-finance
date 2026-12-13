@@ -13,7 +13,9 @@ import {
 import {
   ArrowUpDown,
   Check,
+  Download,
   HelpCircle,
+  Link2,
   Pencil,
   Plus,
   Search,
@@ -27,6 +29,7 @@ import {
   createManualTransactionAction,
   createRuleFromTransactionAction,
   deleteTransactionAction,
+  reconcileInvoicePaymentAction,
   updateTransactionInlineAction,
 } from "@/actions/transactions";
 import { useCurrency } from "@/components/providers/currency-provider";
@@ -62,6 +65,7 @@ import {
   formatDateBr,
   RECURRENCE_LABELS,
   TRANSACTION_TYPE_LABELS,
+  triggerCsvDownload,
 } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
@@ -180,6 +184,41 @@ export function TransactionsView({
   const categories = useMemo(() => {
     const set = new Set(transactions.map((t) => t.category));
     return Array.from(set).sort((a, b) => a.localeCompare(b, "pt-BR"));
+  }, [transactions]);
+
+  const probableInvoicePayments = useMemo(() => {
+    const INVOICE_REGEX =
+      /(fatura|pag(?:amento)?\s*(?:de\s*)?cart[aã]o|itaucard|card\s*payment)/i;
+    const TWO_DAYS_MS = 48 * 60 * 60 * 1000;
+
+    return transactions
+      .filter(
+        (tx) =>
+          tx.type === TransactionType.EXPENSE &&
+          !tx.isInternalTransfer &&
+          tx.accountType === AccountType.CHECKING &&
+          INVOICE_REGEX.test(
+            `${tx.description} ${tx.rawDescription} ${tx.category}`,
+          ),
+      )
+      .slice(0, 5)
+      .map((tx) => {
+        const txTime = new Date(tx.dateIso).getTime();
+        const match = transactions.find(
+          (candidate) =>
+            candidate.id !== tx.id &&
+            candidate.accountType === AccountType.CREDIT_CARD &&
+            candidate.type === TransactionType.INCOME &&
+            Math.abs(new Date(candidate.dateIso).getTime() - txTime) <=
+              TWO_DAYS_MS &&
+            Math.abs(candidate.amount - tx.amount) <=
+              Math.max(0.5, tx.amount * 0.01),
+        );
+        return {
+          debit: tx,
+          matchedCredit: match ?? null,
+        };
+      });
   }, [transactions]);
 
   const monthOptions = useMemo(() => {
@@ -733,15 +772,116 @@ export function TransactionsView({
           </p>
         </div>
 
-        <Button
-          type="button"
-          onClick={() => setNewTxOpen(true)}
-          disabled={accounts.length === 0}
-        >
-          <Plus className="mr-2 h-4 w-4" />
-          Nova Transação
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            disabled={filteredData.length === 0}
+            onClick={() =>
+              triggerCsvDownload(
+                "transacoes-extrato.csv",
+                [
+                  "Data",
+                  "Instituição",
+                  "Conta",
+                  "Tipo",
+                  "Descrição",
+                  "Categoria",
+                  "Recorrência",
+                  "Transferência Interna",
+                  "Valor",
+                  "Moeda",
+                  "Explicação",
+                ],
+                filteredData.map((tx) => [
+                  formatDateBr(tx.dateIso),
+                  tx.institution,
+                  tx.accountName,
+                  TRANSACTION_TYPE_LABELS[tx.type],
+                  tx.description,
+                  tx.category,
+                  RECURRENCE_LABELS[tx.recurrenceType],
+                  tx.isInternalTransfer ? "Sim" : "Não",
+                  tx.amount.toFixed(2).replace(".", ","),
+                  tx.currency,
+                  tx.explanation,
+                ]),
+              )
+            }
+          >
+            <Download className="mr-1.5 h-4 w-4" />
+            Exportar CSV
+          </Button>
+
+          <Button
+            type="button"
+            onClick={() => setNewTxOpen(true)}
+            disabled={accounts.length === 0}
+          >
+            <Plus className="mr-2 h-4 w-4" />
+            Nova Transação
+          </Button>
+        </div>
       </div>
+
+      {probableInvoicePayments.length > 0 ? (
+        <Card className="border-amber-500/40 bg-amber-500/5">
+          <CardHeader className="pb-2">
+            <CardTitle className="flex items-center gap-2 text-sm">
+              <Link2 className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+              Pagamentos de Fatura Pendentes de Conciliação (
+              {probableInvoicePayments.length})
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            <p className="text-xs text-muted-foreground">
+              Detectamos débito(s) de fatura em conta corrente que ainda estão
+              contando como gasto. Concilie para marcar como transferência
+              interna e evitar dupla contagem com as compras do cartão:
+            </p>
+            <div className="space-y-2">
+              {probableInvoicePayments.map(({ debit, matchedCredit }) => (
+                <div
+                  key={debit.id}
+                  className="flex flex-col gap-2 rounded-lg border bg-background p-2.5 text-xs sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="min-w-0">
+                    <div className="font-medium">
+                      {formatDateBr(debit.dateIso)} • {debit.institution} —{" "}
+                      {debit.description} (
+                      {formatMoney(debit.amount, debit.currency)})
+                    </div>
+                    <div className="text-[11px] text-muted-foreground">
+                      {matchedCredit
+                        ? `Par encontrado no cartão ${matchedCredit.institution} (${matchedCredit.accountName})`
+                        : "Marcar como Pagamento de Fatura (transferência interna)"}
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={isPending}
+                    onClick={() => {
+                      startTransition(async () => {
+                        await reconcileInvoicePaymentAction({
+                          transactionIds: matchedCredit
+                            ? [debit.id, matchedCredit.id]
+                            : [debit.id],
+                        });
+                        router.refresh();
+                      });
+                    }}
+                  >
+                    <Check className="mr-1 h-3.5 w-3.5 text-emerald-600" />
+                    Conciliar Fatura
+                  </Button>
+                </div>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
+      ) : null}
 
       {ruleFeedback ? (
         <div className="rounded-md border border-emerald-500/40 bg-emerald-500/10 px-4 py-2 text-sm text-emerald-700 dark:text-emerald-300">

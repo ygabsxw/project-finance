@@ -36,6 +36,13 @@ const deleteIdSchema = z.object({
   id: z.string().min(1),
 });
 
+const reconcileInvoiceSchema = z.object({
+  transactionIds: z
+    .array(z.string().min(1))
+    .min(1, "Selecione pelo menos uma transação.")
+    .max(2),
+});
+
 const createRuleFromTxSchema = z.object({
   name: z.string().trim().min(2, "Informe o nome da regra.").max(100),
   institutionFilter: z.string().trim().max(80).nullable().optional(),
@@ -210,4 +217,27 @@ export async function createRuleFromTransactionAction(input: unknown) {
 
   revalidateFinanceRoutes();
   return { ok: true, ruleId: rule.id, updatedCount };
+}
+
+/**
+ * Marks selected invoice payment debit(s) / credit(s) as internal invoice payment transfers
+ * so they do not double-count as real monthly expenses.
+ */
+export async function reconcileInvoicePaymentAction(input: unknown) {
+  await requireAuthorizedUser();
+  const data = reconcileInvoiceSchema.parse(input);
+
+  const result = await prisma.transaction.updateMany({
+    where: {
+      id: { in: data.transactionIds },
+    },
+    data: {
+      isInternalTransfer: true,
+      category: "Pagamento de Fatura",
+      explanation: "Pagamento de fatura conciliado entre conta e cartão",
+    },
+  });
+
+  revalidateFinanceRoutes();
+  return { ok: true, updatedCount: result.count };
 }

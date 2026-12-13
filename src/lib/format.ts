@@ -1,4 +1,5 @@
 import {
+  AccountOwnership,
   AccountType,
   AssetClass,
   RecurrenceType,
@@ -65,6 +66,39 @@ export const ACCOUNT_TYPE_LABELS: Record<AccountType, string> = {
   INVESTMENT: "Investimentos",
   CRYPTO_WALLET: "Carteira Cripto",
 };
+
+export const ACCOUNT_OWNERSHIP_LABELS: Record<AccountOwnership, string> = {
+  PERSONAL: "Própria (Meu dinheiro)",
+  BENEFIT: "Benefício (VR / VA)",
+  THIRD_PARTY: "Terceiros / Adicional",
+};
+
+export function triggerCsvDownload(
+  filename: string,
+  headers: string[],
+  rows: Array<Array<string | number | boolean | null | undefined>>,
+): void {
+  const escapeCell = (cell: string | number | boolean | null | undefined) => {
+    const raw = cell === null || cell === undefined ? "" : String(cell);
+    return `"${raw.replace(/"/g, '""')}"`;
+  };
+  const csvBody = [
+    headers.map(escapeCell).join(";"),
+    ...rows.map((row) => row.map(escapeCell).join(";")),
+  ].join("\r\n");
+
+  const blob = new Blob([`\uFEFF${csvBody}`], {
+    type: "text/csv;charset=utf-8;",
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
 
 export const TRANSACTION_TYPE_LABELS: Record<TransactionType, string> = {
   INCOME: "Receita",

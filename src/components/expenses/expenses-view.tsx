@@ -1,15 +1,24 @@
 "use client";
 
-import { AccountType, RecurrenceType, TransactionType } from "@prisma/client";
+import {
+  AccountOwnership,
+  AccountType,
+  RecurrenceType,
+  TransactionType,
+} from "@prisma/client";
 import {
   ArrowDownRight,
   ArrowUpRight,
+  Briefcase,
   CalendarClock,
   CreditCard,
+  Download,
   Filter,
   PiggyBank,
   Settings2,
+  SlidersHorizontal,
 } from "lucide-react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState, useTransition } from "react";
 import {
@@ -57,12 +66,24 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { RECHARTS_TOOLTIP_STYLE } from "@/lib/chart-theme";
 import {
+  ACCOUNT_OWNERSHIP_LABELS,
   detectPaymentMethod,
   formatDateBr,
   formatPercent,
   RECURRENCE_LABELS,
+  triggerCsvDownload,
 } from "@/lib/format";
 import { cn } from "@/lib/utils";
+
+export interface AccountProfileSummary {
+  id: string;
+  name: string;
+  institution: string;
+  type: AccountType;
+  ownership: AccountOwnership;
+  monthlyAllowanceBrl: number | null;
+  currency: string;
+}
 
 export interface CreditCardAccountItem {
   id: string;
@@ -73,6 +94,7 @@ export interface CreditCardAccountItem {
   closingDay: number | null;
   dueDay: number | null;
   currency: string;
+  ownership: AccountOwnership;
   lastSyncIso: string | null;
 }
 
@@ -82,6 +104,7 @@ export interface CashflowExpenseItem {
   accountName: string;
   institution: string;
   accountType: AccountType;
+  accountOwnership: AccountOwnership;
   currency: string;
   dateIso: string;
   amountBrl: number;
@@ -94,11 +117,13 @@ export interface CashflowExpenseItem {
 }
 
 interface ExpensesViewProps {
+  accounts: AccountProfileSummary[];
   creditCards: CreditCardAccountItem[];
   transactions: CashflowExpenseItem[];
 }
 
 type PeriodFilter = "CURRENT_MONTH" | "LAST_30" | "LAST_90";
+type OwnershipPreset = "ALL" | AccountOwnership;
 type AccountFilterMode = "INCLUDE" | "EXCLUDE";
 
 const CATEGORY_COLORS = [
@@ -165,12 +190,18 @@ function getCurrentCycleStart(closingDay: number | null): Date {
   );
 }
 
-export function ExpensesView({ creditCards, transactions }: ExpensesViewProps) {
+export function ExpensesView({
+  accounts,
+  creditCards,
+  transactions,
+}: ExpensesViewProps) {
   const router = useRouter();
   const { currency, convertFromBrl, formatMoney } = useCurrency();
   const [mounted, setMounted] = useState(false);
   const [period, setPeriod] = useState<PeriodFilter>("CURRENT_MONTH");
   const [selectedMonthKey, setSelectedMonthKey] = useState<string | null>(null);
+  const [ownershipPreset, setOwnershipPreset] =
+    useState<OwnershipPreset>("ALL");
   const [accountFilterMode, setAccountFilterMode] =
     useState<AccountFilterMode>("INCLUDE");
   const [selectedAccountIds, setSelectedAccountIds] = useState<string[]>([]);
@@ -211,42 +242,123 @@ export function ExpensesView({ creditCards, transactions }: ExpensesViewProps) {
     });
   }, [transactions, period, selectedMonthKey]);
 
-  // Dynamic account/card chips built strictly from the user's real accounts
+  const accountOwnershipMap = useMemo(
+    () => new Map(accounts.map((acc) => [acc.id, acc.ownership])),
+    [accounts],
+  );
+
+  // Compensation (Salary + Benefits) & Ownership Spending Breakdown across the selected period
+  const remunerationAndOwnership = useMemo(() => {
+    let personalIncomeBrl = 0;
+    let benefitIncomeBrl = 0;
+    let thirdPartyIncomeBrl = 0;
+
+    let personalExpenseBrl = 0;
+    let benefitExpenseBrl = 0;
+    let thirdPartyExpenseBrl = 0;
+
+    const spentByAccountId = new Map<string, number>();
+
+    for (const tx of periodFilteredTransactions) {
+      if (tx.type === TransactionType.INCOME) {
+        if (tx.accountOwnership === AccountOwnership.BENEFIT) {
+          benefitIncomeBrl += tx.amountBrl;
+        } else if (tx.accountOwnership === AccountOwnership.THIRD_PARTY) {
+          thirdPartyIncomeBrl += tx.amountBrl;
+        } else {
+          personalIncomeBrl += tx.amountBrl;
+        }
+      } else {
+        spentByAccountId.set(
+          tx.accountId,
+          (spentByAccountId.get(tx.accountId) ?? 0) + tx.amountBrl,
+        );
+        if (tx.accountOwnership === AccountOwnership.BENEFIT) {
+          benefitExpenseBrl += tx.amountBrl;
+        } else if (tx.accountOwnership === AccountOwnership.THIRD_PARTY) {
+          thirdPartyExpenseBrl += tx.amountBrl;
+        } else {
+          personalExpenseBrl += tx.amountBrl;
+        }
+      }
+    }
+
+    const benefitAccounts = accounts
+      .filter((acc) => acc.ownership === AccountOwnership.BENEFIT)
+      .map((acc) => {
+        const spentBrl = spentByAccountId.get(acc.id) ?? 0;
+        const allowanceBrl = acc.monthlyAllowanceBrl ?? 0;
+        const usedPct =
+          allowanceBrl > 0 ? Math.min(100, (spentBrl / allowanceBrl) * 100) : 0;
+        return {
+          ...acc,
+          spentBrl,
+          allowanceBrl,
+          remainingBrl: Math.max(0, allowanceBrl - spentBrl),
+          usedPct,
+        };
+      });
+
+    const configuredAllowancesBrl = benefitAccounts.reduce(
+      (sum, acc) => sum + acc.allowanceBrl,
+      0,
+    );
+    const effectiveBenefitsBrl =
+      benefitIncomeBrl > 0 ? benefitIncomeBrl : configuredAllowancesBrl;
+
+    return {
+      personalIncomeBrl,
+      benefitIncomeBrl,
+      configuredAllowancesBrl,
+      effectiveBenefitsBrl,
+      totalCompensationBrl: personalIncomeBrl + effectiveBenefitsBrl,
+      thirdPartyIncomeBrl,
+      personalExpenseBrl,
+      benefitExpenseBrl,
+      thirdPartyExpenseBrl,
+      benefitAccounts,
+    };
+  }, [periodFilteredTransactions, accounts]);
+
+  // Dynamic account/card chips respecting ownershipPreset
   const accountOptions = useMemo(() => {
     const map = new Map<
       string,
       {
         accountId: string;
         label: string;
-        accountType: AccountType;
+        ownership: AccountOwnership;
         expenseBrl: number;
         incomeBrl: number;
-        count: number;
       }
     >();
 
     for (const tx of periodFilteredTransactions) {
+      if (
+        ownershipPreset !== "ALL" &&
+        tx.accountOwnership !== ownershipPreset
+      ) {
+        continue;
+      }
       const existing = map.get(tx.accountId) ?? {
         accountId: tx.accountId,
         label: `${tx.institution} • ${tx.accountName}`,
-        accountType: tx.accountType,
+        ownership: tx.accountOwnership,
         expenseBrl: 0,
         incomeBrl: 0,
-        count: 0,
       };
       if (tx.type === TransactionType.INCOME) {
         existing.incomeBrl += tx.amountBrl;
       } else {
         existing.expenseBrl += tx.amountBrl;
       }
-      existing.count += 1;
       map.set(tx.accountId, existing);
     }
 
     return Array.from(map.values()).sort(
       (a, b) => b.expenseBrl + b.incomeBrl - (a.expenseBrl + a.incomeBrl),
     );
-  }, [periodFilteredTransactions]);
+  }, [periodFilteredTransactions, ownershipPreset]);
 
   const selectedSet = useMemo(
     () => new Set(selectedAccountIds),
@@ -254,17 +366,30 @@ export function ExpensesView({ creditCards, transactions }: ExpensesViewProps) {
   );
 
   const accountMatches = useMemo(() => {
-    return (accountId: string) => {
+    return (accountId: string, txOwnership?: AccountOwnership) => {
+      const resolvedOwnership =
+        txOwnership ??
+        accountOwnershipMap.get(accountId) ??
+        AccountOwnership.PERSONAL;
+
+      if (ownershipPreset !== "ALL" && resolvedOwnership !== ownershipPreset) {
+        return false;
+      }
       if (selectedSet.size === 0) return true;
       const isSelected = selectedSet.has(accountId);
       return accountFilterMode === "INCLUDE" ? isSelected : !isSelected;
     };
-  }, [selectedSet, accountFilterMode]);
+  }, [
+    accountOwnershipMap,
+    ownershipPreset,
+    selectedSet,
+    accountFilterMode,
+  ]);
 
   const filteredTransactions = useMemo(
     () =>
       periodFilteredTransactions.filter((item) =>
-        accountMatches(item.accountId),
+        accountMatches(item.accountId, item.accountOwnership),
       ),
     [periodFilteredTransactions, accountMatches],
   );
@@ -378,7 +503,6 @@ export function ExpensesView({ creditCards, transactions }: ExpensesViewProps) {
     };
   }, [filteredIncomes, filteredExpenses, convertFromBrl]);
 
-  // Monthly cashflow comparison chart respecting account filter
   const monthlyCashflowData = useMemo(() => {
     const byMonth = new Map<
       string,
@@ -386,13 +510,11 @@ export function ExpensesView({ creditCards, transactions }: ExpensesViewProps) {
         monthLabel: string;
         ReceitasBrl: number;
         DespesasBrl: number;
-        FixosBrl: number;
-        VariaveisBrl: number;
       }
     >();
 
     for (const item of transactions) {
-      if (!accountMatches(item.accountId)) {
+      if (!accountMatches(item.accountId, item.accountOwnership)) {
         continue;
       }
       const d = new Date(item.dateIso);
@@ -405,19 +527,12 @@ export function ExpensesView({ creditCards, transactions }: ExpensesViewProps) {
         }),
         ReceitasBrl: 0,
         DespesasBrl: 0,
-        FixosBrl: 0,
-        VariaveisBrl: 0,
       };
 
       if (item.type === TransactionType.INCOME) {
         existing.ReceitasBrl += item.amountBrl;
       } else {
         existing.DespesasBrl += item.amountBrl;
-        if (isFixedExpense(item.recurrenceType)) {
-          existing.FixosBrl += item.amountBrl;
-        } else {
-          existing.VariaveisBrl += item.amountBrl;
-        }
       }
       byMonth.set(key, existing);
     }
@@ -430,8 +545,6 @@ export function ExpensesView({ creditCards, transactions }: ExpensesViewProps) {
         monthLabel: val.monthLabel,
         Receitas: Number(convertFromBrl(val.ReceitasBrl).toFixed(2)),
         Despesas: Number(convertFromBrl(val.DespesasBrl).toFixed(2)),
-        Fixos: Number(convertFromBrl(val.FixosBrl).toFixed(2)),
-        Variáveis: Number(convertFromBrl(val.VariaveisBrl).toFixed(2)),
       }));
   }, [transactions, accountMatches, convertFromBrl]);
 
@@ -441,7 +554,7 @@ export function ExpensesView({ creditCards, transactions }: ExpensesViewProps) {
     );
 
     return creditCards
-      .filter((card) => accountMatches(card.id))
+      .filter((card) => accountMatches(card.id, card.ownership))
       .map((card) => {
         const cycleStart = getCurrentCycleStart(card.closingDay);
         const cycleSum = expenseOnly
@@ -477,6 +590,38 @@ export function ExpensesView({ creditCards, transactions }: ExpensesViewProps) {
       prev.includes(accountId)
         ? prev.filter((id) => id !== accountId)
         : [...prev, accountId],
+    );
+  }
+
+  function handleExportCsv() {
+    const labelSuffix =
+      selectedMonthKey ?? period.toLowerCase().replace("_", "-");
+    triggerCsvDownload(
+      `fluxo-gastos-${labelSuffix}.csv`,
+      [
+        "Data",
+        "Instituição",
+        "Conta",
+        "Titularidade",
+        "Tipo",
+        "Descrição",
+        "Categoria",
+        "Recorrência",
+        "Valor (BRL)",
+        "Explicação",
+      ],
+      filteredTransactions.map((tx) => [
+        formatDateBr(tx.dateIso),
+        tx.institution,
+        tx.accountName,
+        ACCOUNT_OWNERSHIP_LABELS[tx.accountOwnership],
+        tx.type === TransactionType.INCOME ? "Receita" : "Despesa",
+        tx.description,
+        tx.category,
+        RECURRENCE_LABELS[tx.recurrenceType],
+        tx.amountBrl.toFixed(2).replace(".", ","),
+        tx.explanation,
+      ]),
     );
   }
 
@@ -550,7 +695,7 @@ export function ExpensesView({ creditCards, transactions }: ExpensesViewProps) {
                           <div className="text-xs font-medium">
                             {tx.institution}
                           </div>
-                          <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                          <div className="flex flex-wrap items-center gap-1 text-[11px] text-muted-foreground">
                             <span>{tx.accountName}</span>
                             <Badge variant="outline" className="text-[10px]">
                               {method.label}
@@ -618,15 +763,15 @@ export function ExpensesView({ creditCards, transactions }: ExpensesViewProps) {
 
   return (
     <div className="space-y-6">
-      {/* Header & Period Switcher */}
+      {/* Header & Actions */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">
-            Fluxo de Caixa, Gastos & Cartões
+            Fluxo de Caixa, Gastos & Benefícios
           </h1>
           <p className="text-sm text-muted-foreground">
-            Entradas, despesas reais, faturas abertas e isolamento flexível por
-            conta ou cartão (sem transferências internas).
+            Separe seu dinheiro, benefícios (VR/VA) e gastos de terceiros sem
+            duplicar transferências internas.
           </p>
         </div>
 
@@ -656,89 +801,244 @@ export function ExpensesView({ creditCards, transactions }: ExpensesViewProps) {
               <TabsTrigger value="LAST_90">90 dias</TabsTrigger>
             </TabsList>
           </Tabs>
+
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={handleExportCsv}
+            disabled={filteredTransactions.length === 0}
+          >
+            <Download className="mr-1.5 h-3.5 w-3.5" />
+            Exportar CSV
+          </Button>
         </div>
       </div>
 
-      {/* Generic Account / Card Filter Bar */}
+      {/* Two-level Filter Bar: Ownership Presets + Fine Account Chips */}
       <Card>
         <CardContent className="space-y-3 p-3.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-xs font-medium">
-              <Filter className="h-3.5 w-3.5 text-muted-foreground" />
-              <span>Filtrar por conta / cartão:</span>
-              <div className="inline-flex rounded-md border bg-muted p-0.5">
-                <button
+          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-medium text-muted-foreground">
+                Titularidade:
+              </span>
+              <Tabs
+                value={ownershipPreset}
+                onValueChange={(v) => {
+                  setOwnershipPreset(v as OwnershipPreset);
+                  setSelectedAccountIds([]);
+                }}
+              >
+                <TabsList className="h-auto flex-wrap">
+                  <TabsTrigger value="ALL">Tudo</TabsTrigger>
+                  <TabsTrigger value={AccountOwnership.PERSONAL}>
+                    Meu Dinheiro
+                  </TabsTrigger>
+                  <TabsTrigger value={AccountOwnership.BENEFIT}>
+                    Benefícios (VR/VA)
+                  </TabsTrigger>
+                  <TabsTrigger value={AccountOwnership.THIRD_PARTY}>
+                    Terceiros / Adicional
+                  </TabsTrigger>
+                </TabsList>
+              </Tabs>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              <span>
+                Meu bolso:{" "}
+                <strong className="text-foreground">
+                  {formatMoney(remunerationAndOwnership.personalExpenseBrl)}
+                </strong>
+              </span>
+              <span>•</span>
+              <span>
+                Benefícios:{" "}
+                <strong className="text-foreground">
+                  {formatMoney(remunerationAndOwnership.benefitExpenseBrl)}
+                </strong>
+              </span>
+              <span>•</span>
+              <span>
+                Terceiros:{" "}
+                <strong className="text-foreground">
+                  {formatMoney(remunerationAndOwnership.thirdPartyExpenseBrl)}
+                </strong>
+              </span>
+              <Button asChild size="sm" variant="ghost" className="h-7 px-2">
+                <Link href="/regras">
+                  <SlidersHorizontal className="mr-1 h-3 w-3" />
+                  Configurar contas
+                </Link>
+              </Button>
+            </div>
+          </div>
+
+          <div className="border-t pt-2.5">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-medium">
+                <Filter className="h-3.5 w-3.5 text-muted-foreground" />
+                <span>Isolar ou excluir conta / cartão:</span>
+                <div className="inline-flex rounded-md border bg-muted p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setAccountFilterMode("INCLUDE")}
+                    className={cn(
+                      "rounded px-2 py-0.5 text-[11px] font-medium transition-colors",
+                      accountFilterMode === "INCLUDE"
+                        ? "bg-background text-foreground shadow-sm"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    Incluir selecionadas
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAccountFilterMode("EXCLUDE")}
+                    className={cn(
+                      "rounded px-2 py-0.5 text-[11px] font-medium transition-colors",
+                      accountFilterMode === "EXCLUDE"
+                        ? "bg-background text-foreground shadow-sm"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    Excluir selecionadas
+                  </button>
+                </div>
+              </div>
+
+              {selectedAccountIds.length > 0 ? (
+                <Button
                   type="button"
-                  onClick={() => setAccountFilterMode("INCLUDE")}
-                  className={cn(
-                    "rounded px-2 py-0.5 text-[11px] font-medium transition-colors",
-                    accountFilterMode === "INCLUDE"
-                      ? "bg-background text-foreground shadow-sm"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 px-2 text-xs"
+                  onClick={() => setSelectedAccountIds([])}
                 >
-                  Incluir selecionadas
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAccountFilterMode("EXCLUDE")}
-                  className={cn(
-                    "rounded px-2 py-0.5 text-[11px] font-medium transition-colors",
-                    accountFilterMode === "EXCLUDE"
-                      ? "bg-background text-foreground shadow-sm"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  Excluir selecionadas
-                </button>
+                  Limpar seleção ({accountOptions.length})
+                </Button>
+              ) : null}
+            </div>
+
+            {accountOptions.length > 0 ? (
+              <div className="flex flex-wrap gap-1.5">
+                {accountOptions.map((opt) => {
+                  const isSelected = selectedSet.has(opt.accountId);
+                  return (
+                    <button
+                      key={opt.accountId}
+                      type="button"
+                      onClick={() => toggleAccountChip(opt.accountId)}
+                      className={cn(
+                        "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors",
+                        isSelected
+                          ? accountFilterMode === "INCLUDE"
+                            ? "border-emerald-600 bg-emerald-600/15 font-medium text-emerald-700 dark:text-emerald-300"
+                            : "border-rose-500 bg-rose-500/15 font-medium text-rose-700 line-through dark:text-rose-300"
+                          : "bg-background text-muted-foreground hover:bg-muted hover:text-foreground",
+                      )}
+                    >
+                      <span>{opt.label}</span>
+                      {opt.expenseBrl > 0 ? (
+                        <span className="text-[10px] opacity-75">
+                          ({formatMoney(opt.expenseBrl)})
+                        </span>
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                Nenhuma conta com movimentação neste filtro.
+              </p>
+            )}
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Salary + Benefits Compensation Card */}
+      <Card>
+        <CardHeader className="pb-3">
+          <CardTitle className="flex items-center gap-2 text-base">
+            <Briefcase className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+            Remuneração Total (Salário + Benefícios)
+          </CardTitle>
+          <CardDescription>
+            Soma da sua renda líquida própria com benefícios configurados (VR/VA)
+            no período selecionado.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid gap-3 sm:grid-cols-3">
+            <div className="rounded-lg border bg-muted/30 p-3">
+              <div className="text-xs text-muted-foreground">
+                Salário & Renda Própria
+              </div>
+              <div className="mt-1 text-xl font-bold text-emerald-600">
+                {formatMoney(remunerationAndOwnership.personalIncomeBrl)}
               </div>
             </div>
 
-            {selectedAccountIds.length > 0 ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                className="h-7 px-2 text-xs"
-                onClick={() => setSelectedAccountIds([])}
-              >
-                Mostrar todas ({accountOptions.length})
-              </Button>
-            ) : (
-              <span className="text-[11px] text-muted-foreground">
-                Exibindo todas as {accountOptions.length} conta(s) ativas no
-                período
-              </span>
-            )}
+            <div className="rounded-lg border bg-muted/30 p-3">
+              <div className="text-xs text-muted-foreground">
+                Benefícios (VR / VA)
+              </div>
+              <div className="mt-1 text-xl font-bold text-blue-600 dark:text-blue-400">
+                {formatMoney(remunerationAndOwnership.effectiveBenefitsBrl)}
+              </div>
+              <p className="mt-0.5 text-[11px] text-muted-foreground">
+                {remunerationAndOwnership.benefitIncomeBrl > 0
+                  ? "Baseado em entradas lançadas"
+                  : remunerationAndOwnership.configuredAllowancesBrl > 0
+                    ? "Baseado na cota mensal configurada"
+                    : "Configure a cota em Regras & Ajustes"}
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3">
+              <div className="text-xs text-muted-foreground">
+                Pacote Mensal Total
+              </div>
+              <div className="mt-1 text-xl font-bold">
+                {formatMoney(remunerationAndOwnership.totalCompensationBrl)}
+              </div>
+            </div>
           </div>
 
-          {accountOptions.length > 0 ? (
-            <div className="flex flex-wrap gap-1.5">
-              {accountOptions.map((opt) => {
-                const isSelected = selectedSet.has(opt.accountId);
-                return (
-                  <button
-                    key={opt.accountId}
-                    type="button"
-                    onClick={() => toggleAccountChip(opt.accountId)}
-                    className={cn(
-                      "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors",
-                      isSelected
-                        ? accountFilterMode === "INCLUDE"
-                          ? "border-emerald-600 bg-emerald-600/15 font-medium text-emerald-700 dark:text-emerald-300"
-                          : "border-rose-500 bg-rose-500/15 font-medium text-rose-700 line-through dark:text-rose-300"
-                        : "bg-background text-muted-foreground hover:bg-muted hover:text-foreground",
-                    )}
-                  >
-                    <span>{opt.label}</span>
-                    {opt.expenseBrl > 0 ? (
-                      <span className="text-[10px] opacity-75">
-                        ({formatMoney(opt.expenseBrl)})
+          {remunerationAndOwnership.benefitAccounts.length > 0 ? (
+            <div className="grid gap-3 md:grid-cols-2">
+              {remunerationAndOwnership.benefitAccounts.map((acc) => (
+                <div key={acc.id} className="space-y-1.5 rounded-lg border p-3">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold">
+                      {acc.institution} • {acc.name}
+                    </span>
+                    {acc.allowanceBrl > 0 ? (
+                      <span className="text-muted-foreground">
+                        {formatMoney(acc.spentBrl)} /{" "}
+                        {formatMoney(acc.allowanceBrl)}
                       </span>
-                    ) : null}
-                  </button>
-                );
-              })}
+                    ) : (
+                      <span className="text-muted-foreground">
+                        Gasto: {formatMoney(acc.spentBrl)}
+                      </span>
+                    )}
+                  </div>
+                  {acc.allowanceBrl > 0 ? (
+                    <>
+                      <Progress value={acc.usedPct} className="h-2" />
+                      <div className="flex justify-between text-[11px] text-muted-foreground">
+                        <span>{acc.usedPct.toFixed(0)}% da cota usada</span>
+                        <span>
+                          Restante est.: {formatMoney(acc.remainingBrl)}
+                        </span>
+                      </div>
+                    </>
+                  ) : null}
+                </div>
+              ))}
             </div>
           ) : null}
         </CardContent>
@@ -748,7 +1048,7 @@ export function ExpensesView({ creditCards, transactions }: ExpensesViewProps) {
       <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Card>
           <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardDescription>Receitas no Período</CardDescription>
+            <CardDescription>Receitas (no filtro)</CardDescription>
             <ArrowUpRight className="h-4 w-4 text-emerald-600" />
           </CardHeader>
           <CardContent>
@@ -763,7 +1063,7 @@ export function ExpensesView({ creditCards, transactions }: ExpensesViewProps) {
 
         <Card>
           <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardDescription>Despesas no Período</CardDescription>
+            <CardDescription>Despesas (no filtro)</CardDescription>
             <ArrowDownRight className="h-4 w-4 text-rose-600" />
           </CardHeader>
           <CardContent>
@@ -815,433 +1115,414 @@ export function ExpensesView({ creditCards, transactions }: ExpensesViewProps) {
         </Card>
       </section>
 
-      {/* Main 3-Tab Unified Workspace */}
-      <Tabs defaultValue="overview" className="space-y-4">
+      {/* Rich Primary Charts Section (no hiding behind extra clicks) */}
+      <section className="grid gap-6 lg:grid-cols-2">
+        <Card className="lg:col-span-2">
+          <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <CardTitle className="text-base">
+                Receita vs. Despesa Mensal
+              </CardTitle>
+              <CardDescription>
+                Clique em uma barra ou no mês abaixo para filtrar todo o painel
+                por aquele mês ({currency}).
+              </CardDescription>
+            </div>
+            {monthlyCashflowData.length > 0 ? (
+              <div className="flex flex-wrap gap-1.5">
+                {monthlyCashflowData.map((m) => {
+                  const isActive = selectedMonthKey === m.monthKey;
+                  return (
+                    <Button
+                      key={m.monthKey}
+                      type="button"
+                      size="sm"
+                      variant={isActive ? "default" : "outline"}
+                      onClick={() =>
+                        setSelectedMonthKey(isActive ? null : m.monthKey)
+                      }
+                    >
+                      {m.monthLabel}
+                    </Button>
+                  );
+                })}
+              </div>
+            ) : null}
+          </CardHeader>
+          <CardContent>
+            <div className="h-72 w-full min-w-0">
+              {mounted && monthlyCashflowData.length > 0 ? (
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart
+                    data={monthlyCashflowData}
+                    className="cursor-pointer"
+                    onClick={(state) => {
+                      const label = state?.activeLabel;
+                      if (!label) return;
+                      const match = monthlyCashflowData.find(
+                        (m) => m.monthLabel === String(label),
+                      );
+                      if (match) {
+                        setSelectedMonthKey((prev) =>
+                          prev === match.monthKey ? null : match.monthKey,
+                        );
+                      }
+                    }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
+                    <XAxis dataKey="monthLabel" tick={{ fontSize: 11 }} />
+                    <YAxis tick={{ fontSize: 11 }} width={64} />
+                    <Tooltip
+                      {...RECHARTS_TOOLTIP_STYLE}
+                      formatter={(value) =>
+                        formatMoney(Number(value ?? 0), currency)
+                      }
+                    />
+                    <Legend />
+                    <Bar
+                      dataKey="Receitas"
+                      fill="#10b981"
+                      radius={[4, 4, 0, 0]}
+                    />
+                    <Bar
+                      dataKey="Despesas"
+                      fill="#f43f5e"
+                      radius={[4, 4, 0, 0]}
+                    />
+                  </BarChart>
+                </ResponsiveContainer>
+              ) : (
+                <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
+                  Sem histórico mensal suficiente.
+                </div>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">
+              Gastos Fixos vs. Variáveis
+            </CardTitle>
+            <CardDescription>
+              Proporção das despesas filtradas em {currency}.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div className="h-64 w-full min-w-0">
+              {mounted && summary.splitData.length > 0 ? (
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart>
+                    <Pie
+                      data={summary.splitData}
+                      dataKey="value"
+                      nameKey="name"
+                      innerRadius={52}
+                      outerRadius={84}
+                      paddingAngle={3}
+                    >
+                      <Cell fill="#3b82f6" />
+                      <Cell fill="#f59e0b" />
+                    </Pie>
+                    <Tooltip
+                      {...RECHARTS_TOOLTIP_STYLE}
+                      formatter={(value) =>
+                        formatMoney(Number(value ?? 0), currency)
+                      }
+                    />
+                    <Legend />
+                  </PieChart>
+                </ResponsiveContainer>
+              ) : (
+                <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
+                  Sem despesas para exibir.
+                </div>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Gastos por Categoria</CardTitle>
+            <CardDescription>
+              Maiores categorias de despesa no recorte em {currency}.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div className="h-64 w-full min-w-0">
+              {mounted && summary.categoryData.length > 0 ? (
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart
+                    data={summary.categoryData}
+                    layout="vertical"
+                    margin={{ left: 8, right: 16 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
+                    <XAxis type="number" tick={{ fontSize: 11 }} />
+                    <YAxis
+                      type="category"
+                      dataKey="name"
+                      width={96}
+                      tick={{ fontSize: 11 }}
+                    />
+                    <Tooltip
+                      {...RECHARTS_TOOLTIP_STYLE}
+                      formatter={(value) =>
+                        formatMoney(Number(value ?? 0), currency)
+                      }
+                    />
+                    <Bar dataKey="value" name="Gasto" radius={[0, 4, 4, 0]}>
+                      {summary.categoryData.map((item, idx) => (
+                        <Cell
+                          key={item.name}
+                          fill={CATEGORY_COLORS[idx % CATEGORY_COLORS.length]}
+                        />
+                      ))}
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              ) : (
+                <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
+                  Sem despesas neste período.
+                </div>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card className="lg:col-span-2">
+          <CardHeader>
+            <CardTitle className="text-base">
+              Onde Você Mais Gasta (Top Estabelecimentos)
+            </CardTitle>
+            <CardDescription>
+              Maiores despesas agrupadas por estabelecimento / descrição em{" "}
+              {currency}.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="grid gap-6 lg:grid-cols-2">
+            <div className="h-64 w-full min-w-0">
+              {mounted && summary.topMerchants.length > 0 ? (
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart
+                    data={summary.topMerchants}
+                    layout="vertical"
+                    margin={{ left: 8, right: 16 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
+                    <XAxis type="number" tick={{ fontSize: 11 }} />
+                    <YAxis
+                      type="category"
+                      dataKey="shortName"
+                      width={122}
+                      tick={{ fontSize: 11 }}
+                    />
+                    <Tooltip
+                      {...RECHARTS_TOOLTIP_STYLE}
+                      formatter={(value) =>
+                        formatMoney(Number(value ?? 0), currency)
+                      }
+                    />
+                    <Bar
+                      dataKey="value"
+                      name="Total gasto"
+                      fill="#f43f5e"
+                      radius={[0, 4, 4, 0]}
+                    />
+                  </BarChart>
+                </ResponsiveContainer>
+              ) : (
+                <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
+                  Sem despesas neste período.
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-2">
+              {summary.topMerchants.length > 0 ? (
+                summary.topMerchants.map((item) => (
+                  <div
+                    key={item.name}
+                    className="flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs"
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="truncate font-medium">{item.name}</span>
+                      <Badge variant="outline" className="text-[10px]">
+                        {item.category}
+                      </Badge>
+                      <span className="shrink-0 text-muted-foreground">
+                        ({item.count}x)
+                      </span>
+                    </div>
+                    <span className="shrink-0 font-semibold text-rose-600">
+                      {formatMoney(item.valueBrl)}
+                    </span>
+                  </div>
+                ))
+              ) : (
+                <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
+                  Nenhum estabelecimento registrado.
+                </div>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+      </section>
+
+      {/* Credit Cards & Open Invoices */}
+      <section className="space-y-3">
+        <div>
+          <h2 className="text-lg font-semibold tracking-tight">
+            Cartões de Crédito & Faturas Abertas
+          </h2>
+          <p className="text-sm text-muted-foreground">
+            Fatura aberta atual, dia de fechamento, vencimento e titularidade.
+          </p>
+        </div>
+
+        {enrichedCards.length > 0 ? (
+          <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+            {enrichedCards.map((card) => (
+              <Card key={card.id}>
+                <CardHeader className="flex flex-row items-start justify-between gap-2 pb-2">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <CreditCard className="h-4 w-4 text-violet-600" />
+                      <CardTitle className="text-base">
+                        {card.institution}
+                      </CardTitle>
+                    </div>
+                    <CardDescription>
+                      {card.name} • {ACCOUNT_OWNERSHIP_LABELS[card.ownership]}
+                    </CardDescription>
+                  </div>
+
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => openCardModal(card)}
+                  >
+                    <Settings2 className="mr-1.5 h-3.5 w-3.5" />
+                    Configurar
+                  </Button>
+                </CardHeader>
+
+                <CardContent className="space-y-3">
+                  <div>
+                    <div className="text-xs text-muted-foreground">
+                      Fatura aberta atual
+                    </div>
+                    <div className="text-2xl font-bold">
+                      {formatMoney(card.openInvoiceBrl, card.currency)}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <Badge variant="outline" className="gap-1">
+                      <CalendarClock className="h-3 w-3" />
+                      {card.closingDay !== null
+                        ? card.daysToClose === 0
+                          ? `Fecha hoje (dia ${card.closingDay})`
+                          : `Fecha dia ${card.closingDay} (em ${card.daysToClose} dia${card.daysToClose === 1 ? "" : "s"})`
+                        : "Fechamento não definido"}
+                    </Badge>
+                    {card.dueDay !== null ? (
+                      <Badge variant="secondary">
+                        Vence dia {card.dueDay}
+                      </Badge>
+                    ) : null}
+                  </div>
+
+                  {card.creditLimit && card.creditLimit > 0 ? (
+                    <div className="space-y-1">
+                      <Progress
+                        value={card.limitUsagePct ?? 0}
+                        className="h-2"
+                      />
+                      <div className="flex justify-between text-[11px] text-muted-foreground">
+                        <span>
+                          Uso: {(card.limitUsagePct ?? 0).toFixed(0)}%
+                        </span>
+                        <span>
+                          Limite: {formatMoney(card.creditLimit, card.currency)}
+                        </span>
+                      </div>
+                    </div>
+                  ) : null}
+                </CardContent>
+              </Card>
+            ))}
+          </div>
+        ) : (
+          <Card>
+            <CardContent className="py-6 text-center text-sm text-muted-foreground">
+              Nenhum cartão de crédito exibido no filtro atual.
+            </CardContent>
+          </Card>
+        )}
+      </section>
+
+      {/* Detailed Ledger Tabs */}
+      <Tabs defaultValue="all" className="space-y-4">
         <TabsList className="flex h-auto flex-wrap justify-start">
-          <TabsTrigger value="overview">
-            Visão Geral (Receita vs. Despesa)
+          <TabsTrigger value="all">
+            Todas ({filteredTransactions.length})
+          </TabsTrigger>
+          <TabsTrigger value="incomes">
+            Receitas ({filteredIncomes.length})
+          </TabsTrigger>
+          <TabsTrigger value="fixed">
+            Fixos (
+            {
+              filteredExpenses.filter((e) => isFixedExpense(e.recurrenceType))
+                .length
+            }
+            )
+          </TabsTrigger>
+          <TabsTrigger value="variable">
+            Variáveis (
+            {
+              filteredExpenses.filter((e) => !isFixedExpense(e.recurrenceType))
+                .length
+            }
+            )
           </TabsTrigger>
           <TabsTrigger value="cards">
-            Cartões & Faturas ({enrichedCards.length})
-          </TabsTrigger>
-          <TabsTrigger value="details">
-            Onde Você Mais Gasta & Extrato ({filteredTransactions.length})
+            Cartões (
+            {
+              filteredExpenses.filter(
+                (e) => e.accountType === AccountType.CREDIT_CARD,
+              ).length
+            }
+            )
           </TabsTrigger>
         </TabsList>
 
-        {/* Tab 1: Overview */}
-        <TabsContent value="overview" className="space-y-6">
-          <Card>
-            <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <div>
-                <CardTitle className="text-base">
-                  Receita vs. Despesa Mensal
-                </CardTitle>
-                <CardDescription>
-                  Clique em uma barra ou botão de mês para filtrar todo o
-                  painel por aquele mês ({currency}).
-                </CardDescription>
-              </div>
-              {monthlyCashflowData.length > 0 ? (
-                <div className="flex flex-wrap gap-1.5">
-                  {monthlyCashflowData.map((m) => {
-                    const isActive = selectedMonthKey === m.monthKey;
-                    return (
-                      <Button
-                        key={m.monthKey}
-                        type="button"
-                        size="sm"
-                        variant={isActive ? "default" : "outline"}
-                        onClick={() =>
-                          setSelectedMonthKey(isActive ? null : m.monthKey)
-                        }
-                      >
-                        {m.monthLabel}
-                      </Button>
-                    );
-                  })}
-                </div>
-              ) : null}
-            </CardHeader>
-            <CardContent>
-              <div className="h-72 w-full min-w-0">
-                {mounted && monthlyCashflowData.length > 0 ? (
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart
-                      data={monthlyCashflowData}
-                      className="cursor-pointer"
-                      onClick={(state) => {
-                        const label = state?.activeLabel;
-                        if (!label) return;
-                        const match = monthlyCashflowData.find(
-                          (m) => m.monthLabel === String(label),
-                        );
-                        if (match) {
-                          setSelectedMonthKey((prev) =>
-                            prev === match.monthKey ? null : match.monthKey,
-                          );
-                        }
-                      }}
-                    >
-                      <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-                      <XAxis dataKey="monthLabel" tick={{ fontSize: 11 }} />
-                      <YAxis tick={{ fontSize: 11 }} width={64} />
-                      <Tooltip
-                        {...RECHARTS_TOOLTIP_STYLE}
-                        formatter={(value) =>
-                          formatMoney(Number(value ?? 0), currency)
-                        }
-                      />
-                      <Legend />
-                      <Bar
-                        dataKey="Receitas"
-                        fill="#10b981"
-                        radius={[4, 4, 0, 0]}
-                      />
-                      <Bar
-                        dataKey="Despesas"
-                        fill="#f43f5e"
-                        radius={[4, 4, 0, 0]}
-                      />
-                    </BarChart>
-                  </ResponsiveContainer>
-                ) : (
-                  <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-                    Sem histórico mensal suficiente.
-                  </div>
-                )}
-              </div>
-            </CardContent>
-          </Card>
-
-          <div className="grid gap-6 lg:grid-cols-2">
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base">
-                  Gastos Fixos vs. Variáveis
-                </CardTitle>
-                <CardDescription>
-                  Proporção das despesas filtradas em {currency}.
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                <div className="h-64 w-full min-w-0">
-                  {mounted && summary.splitData.length > 0 ? (
-                    <ResponsiveContainer width="100%" height="100%">
-                      <PieChart>
-                        <Pie
-                          data={summary.splitData}
-                          dataKey="value"
-                          nameKey="name"
-                          innerRadius={52}
-                          outerRadius={84}
-                          paddingAngle={3}
-                        >
-                          <Cell fill="#3b82f6" />
-                          <Cell fill="#f59e0b" />
-                        </Pie>
-                        <Tooltip
-                          {...RECHARTS_TOOLTIP_STYLE}
-                          formatter={(value) =>
-                            formatMoney(Number(value ?? 0), currency)
-                          }
-                        />
-                        <Legend />
-                      </PieChart>
-                    </ResponsiveContainer>
-                  ) : (
-                    <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-                      Sem despesas para exibir.
-                    </div>
-                  )}
-                </div>
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base">Gastos por Categoria</CardTitle>
-                <CardDescription>
-                  Maiores categorias de despesa no recorte em {currency}.
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                <div className="h-64 w-full min-w-0">
-                  {mounted && summary.categoryData.length > 0 ? (
-                    <ResponsiveContainer width="100%" height="100%">
-                      <BarChart
-                        data={summary.categoryData}
-                        layout="vertical"
-                        margin={{ left: 8, right: 16 }}
-                      >
-                        <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-                        <XAxis type="number" tick={{ fontSize: 11 }} />
-                        <YAxis
-                          type="category"
-                          dataKey="name"
-                          width={96}
-                          tick={{ fontSize: 11 }}
-                        />
-                        <Tooltip
-                          {...RECHARTS_TOOLTIP_STYLE}
-                          formatter={(value) =>
-                            formatMoney(Number(value ?? 0), currency)
-                          }
-                        />
-                        <Bar
-                          dataKey="value"
-                          name="Gasto"
-                          radius={[0, 4, 4, 0]}
-                        >
-                          {summary.categoryData.map((item, idx) => (
-                            <Cell
-                              key={item.name}
-                              fill={CATEGORY_COLORS[idx % CATEGORY_COLORS.length]}
-                            />
-                          ))}
-                        </Bar>
-                      </BarChart>
-                    </ResponsiveContainer>
-                  ) : (
-                    <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-                      Sem despesas neste período.
-                    </div>
-                  )}
-                </div>
-              </CardContent>
-            </Card>
-          </div>
+        <TabsContent value="all">
+          {renderTransactionsTable(filteredTransactions)}
         </TabsContent>
-
-        {/* Tab 2: Credit Cards & Billing */}
-        <TabsContent value="cards" className="space-y-4">
-          {enrichedCards.length > 0 ? (
-            <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-              {enrichedCards.map((card) => (
-                <Card key={card.id}>
-                  <CardHeader className="flex flex-row items-start justify-between gap-2 pb-2">
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <CreditCard className="h-4 w-4 text-violet-600" />
-                        <CardTitle className="text-base">
-                          {card.institution}
-                        </CardTitle>
-                      </div>
-                      <CardDescription>{card.name}</CardDescription>
-                    </div>
-
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => openCardModal(card)}
-                    >
-                      <Settings2 className="mr-1.5 h-3.5 w-3.5" />
-                      Configurar
-                    </Button>
-                  </CardHeader>
-
-                  <CardContent className="space-y-3">
-                    <div>
-                      <div className="text-xs text-muted-foreground">
-                        Fatura aberta atual
-                      </div>
-                      <div className="text-2xl font-bold">
-                        {formatMoney(card.openInvoiceBrl, card.currency)}
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <Badge variant="outline" className="gap-1">
-                        <CalendarClock className="h-3 w-3" />
-                        {card.closingDay !== null
-                          ? card.daysToClose === 0
-                            ? `Fecha hoje (dia ${card.closingDay})`
-                            : `Fecha dia ${card.closingDay} (em ${card.daysToClose} dia${card.daysToClose === 1 ? "" : "s"})`
-                          : "Fechamento não definido"}
-                      </Badge>
-                      {card.dueDay !== null ? (
-                        <Badge variant="secondary">
-                          Vence dia {card.dueDay}
-                        </Badge>
-                      ) : null}
-                    </div>
-
-                    {card.creditLimit && card.creditLimit > 0 ? (
-                      <div className="space-y-1">
-                        <Progress
-                          value={card.limitUsagePct ?? 0}
-                          className="h-2"
-                        />
-                        <div className="flex justify-between text-[11px] text-muted-foreground">
-                          <span>
-                            Uso: {(card.limitUsagePct ?? 0).toFixed(0)}%
-                          </span>
-                          <span>
-                            Limite:{" "}
-                            {formatMoney(card.creditLimit, card.currency)}
-                          </span>
-                        </div>
-                      </div>
-                    ) : null}
-                  </CardContent>
-                </Card>
-              ))}
-            </div>
-          ) : (
-            <Card>
-              <CardContent className="py-8 text-center text-sm text-muted-foreground">
-                Nenhum cartão de crédito exibido no filtro atual.
-              </CardContent>
-            </Card>
+        <TabsContent value="incomes">
+          {renderTransactionsTable(filteredIncomes)}
+        </TabsContent>
+        <TabsContent value="fixed">
+          {renderTransactionsTable(
+            filteredExpenses.filter((e) => isFixedExpense(e.recurrenceType)),
           )}
         </TabsContent>
-
-        {/* Tab 3: Top Merchants & Transactions Table */}
-        <TabsContent value="details" className="space-y-6">
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-base">
-                Onde Você Mais Gasta (Top Estabelecimentos)
-              </CardTitle>
-              <CardDescription>
-                Maiores despesas agrupadas por estabelecimento / descrição em{" "}
-                {currency}.
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="grid gap-6 lg:grid-cols-2">
-              <div className="h-64 w-full min-w-0">
-                {mounted && summary.topMerchants.length > 0 ? (
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart
-                      data={summary.topMerchants}
-                      layout="vertical"
-                      margin={{ left: 8, right: 16 }}
-                    >
-                      <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-                      <XAxis type="number" tick={{ fontSize: 11 }} />
-                      <YAxis
-                        type="category"
-                        dataKey="shortName"
-                        width={122}
-                        tick={{ fontSize: 11 }}
-                      />
-                      <Tooltip
-                        {...RECHARTS_TOOLTIP_STYLE}
-                        formatter={(value) =>
-                          formatMoney(Number(value ?? 0), currency)
-                        }
-                      />
-                      <Bar
-                        dataKey="value"
-                        name="Total gasto"
-                        fill="#f43f5e"
-                        radius={[0, 4, 4, 0]}
-                      />
-                    </BarChart>
-                  </ResponsiveContainer>
-                ) : (
-                  <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-                    Sem despesas neste período.
-                  </div>
-                )}
-              </div>
-
-              <div className="space-y-2">
-                {summary.topMerchants.length > 0 ? (
-                  summary.topMerchants.map((item) => (
-                    <div
-                      key={item.name}
-                      className="flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs"
-                    >
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span className="truncate font-medium">{item.name}</span>
-                        <Badge variant="outline" className="text-[10px]">
-                          {item.category}
-                        </Badge>
-                        <span className="shrink-0 text-muted-foreground">
-                          ({item.count}x)
-                        </span>
-                      </div>
-                      <span className="shrink-0 font-semibold text-rose-600">
-                        {formatMoney(item.valueBrl)}
-                      </span>
-                    </div>
-                  ))
-                ) : (
-                  <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-                    Nenhum estabelecimento registrado.
-                  </div>
-                )}
-              </div>
-            </CardContent>
-          </Card>
-
-          <Tabs defaultValue="all" className="space-y-4">
-            <TabsList className="flex h-auto flex-wrap justify-start">
-              <TabsTrigger value="all">
-                Todas ({filteredTransactions.length})
-              </TabsTrigger>
-              <TabsTrigger value="incomes">
-                Receitas ({filteredIncomes.length})
-              </TabsTrigger>
-              <TabsTrigger value="fixed">
-                Fixos (
-                {
-                  filteredExpenses.filter((e) =>
-                    isFixedExpense(e.recurrenceType),
-                  ).length
-                }
-                )
-              </TabsTrigger>
-              <TabsTrigger value="variable">
-                Variáveis (
-                {
-                  filteredExpenses.filter(
-                    (e) => !isFixedExpense(e.recurrenceType),
-                  ).length
-                }
-                )
-              </TabsTrigger>
-              <TabsTrigger value="cards">
-                Cartões (
-                {
-                  filteredExpenses.filter(
-                    (e) => e.accountType === AccountType.CREDIT_CARD,
-                  ).length
-                }
-                )
-              </TabsTrigger>
-            </TabsList>
-
-            <TabsContent value="all">
-              {renderTransactionsTable(filteredTransactions)}
-            </TabsContent>
-            <TabsContent value="incomes">
-              {renderTransactionsTable(filteredIncomes)}
-            </TabsContent>
-            <TabsContent value="fixed">
-              {renderTransactionsTable(
-                filteredExpenses.filter((e) =>
-                  isFixedExpense(e.recurrenceType),
-                ),
-              )}
-            </TabsContent>
-            <TabsContent value="variable">
-              {renderTransactionsTable(
-                filteredExpenses.filter(
-                  (e) => !isFixedExpense(e.recurrenceType),
-                ),
-              )}
-            </TabsContent>
-            <TabsContent value="cards">
-              {renderTransactionsTable(
-                filteredExpenses.filter(
-                  (e) => e.accountType === AccountType.CREDIT_CARD,
-                ),
-              )}
-            </TabsContent>
-          </Tabs>
+        <TabsContent value="variable">
+          {renderTransactionsTable(
+            filteredExpenses.filter((e) => !isFixedExpense(e.recurrenceType)),
+          )}
+        </TabsContent>
+        <TabsContent value="cards">
+          {renderTransactionsTable(
+            filteredExpenses.filter(
+              (e) => e.accountType === AccountType.CREDIT_CARD,
+            ),
+          )}
         </TabsContent>
       </Tabs>
 

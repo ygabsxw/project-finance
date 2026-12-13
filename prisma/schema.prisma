@@ -15,6 +15,12 @@ enum AccountType {
   CRYPTO_WALLET
 }
 
+enum AccountOwnership {
+  PERSONAL
+  BENEFIT
+  THIRD_PARTY
+}
+
 enum TransactionType {
   INCOME
   EXPENSE
@@ -37,20 +43,22 @@ enum AssetClass {
 }
 
 model Account {
-  id           String        @id @default(cuid())
-  externalId   String?       @unique
-  name         String
-  institution  String
-  type         AccountType
-  balance      Decimal       @db.Decimal(14, 2)
-  creditLimit  Decimal?      @db.Decimal(14, 2)
-  closingDay   Int?
-  dueDay       Int?
-  currency     String        @default("BRL")
-  lastSyncAt   DateTime?
-  transactions Transaction[]
-  createdAt    DateTime      @default(now())
-  updatedAt    DateTime      @updatedAt
+  id               String           @id @default(cuid())
+  externalId       String?          @unique
+  name             String
+  institution      String
+  type             AccountType
+  ownership        AccountOwnership @default(PERSONAL)
+  monthlyAllowance Decimal?         @db.Decimal(14, 2)
+  balance          Decimal          @db.Decimal(14, 2)
+  creditLimit      Decimal?         @db.Decimal(14, 2)
+  closingDay       Int?
+  dueDay           Int?
+  currency         String           @default("BRL")
+  lastSyncAt       DateTime?
+  transactions     Transaction[]
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
 }
 
 model Transaction {

@@ -12,6 +12,10 @@ import {
   upsertBudgetLimitAction,
   upsertClassificationRuleAction,
 } from "@/actions/rules";
+import {
+  AccountPreferencesCard,
+  type AccountPreferenceItem,
+} from "@/components/rules/account-preferences-card";
 import { useCurrency } from "@/components/providers/currency-provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -70,11 +74,13 @@ export interface BudgetRow {
 interface RulesAndBudgetsViewProps {
   rules: RuleRow[];
   budgets: BudgetRow[];
+  accounts?: AccountPreferenceItem[];
 }
 
 export function RulesAndBudgetsView({
   rules,
   budgets,
+  accounts = [],
 }: RulesAndBudgetsViewProps) {
   const router = useRouter();
   const { formatMoney } = useCurrency();
@@ -512,6 +518,8 @@ export function RulesAndBudgetsView({
           })}
         </div>
       </section>
+
+      <AccountPreferencesCard accounts={accounts} />
 
       {/* Rule Dialog */}
       <Dialog open={ruleDialogOpen} onOpenChange={setRuleDialogOpen}>

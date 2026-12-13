@@ -1,6 +1,6 @@
 "use server";
 
-import { AccountType } from "@prisma/client";
+import { AccountOwnership, AccountType } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { requireAuthorizedUser } from "@/lib/auth-guard";
@@ -14,6 +14,23 @@ const upsertManualAccountSchema = z.object({
   type: z.nativeEnum(AccountType),
   balance: z.coerce.number().finite("Saldo inválido."),
   currency: z.enum(["BRL", "USD"]).default("BRL"),
+  ownership: z.nativeEnum(AccountOwnership).optional(),
+  monthlyAllowance: z.coerce
+    .number()
+    .nonnegative("A cota mensal não pode ser negativa.")
+    .max(1_000_000)
+    .nullable()
+    .optional(),
+});
+
+const updateAccountProfileSchema = z.object({
+  accountId: z.string().min(1, "Conta inválida."),
+  ownership: z.nativeEnum(AccountOwnership),
+  monthlyAllowance: z.coerce
+    .number()
+    .nonnegative("A cota mensal não pode ser negativa.")
+    .max(1_000_000)
+    .nullable(),
 });
 
 /**
@@ -24,6 +41,11 @@ export async function upsertManualAccountAction(input: unknown) {
   await requireAuthorizedUser();
   const data = upsertManualAccountSchema.parse(input);
 
+  const allowanceStr =
+    data.monthlyAllowance !== undefined && data.monthlyAllowance !== null
+      ? data.monthlyAllowance.toFixed(2)
+      : undefined;
+
   if (data.id) {
     await prisma.account.update({
       where: { id: data.id },
@@ -33,6 +55,10 @@ export async function upsertManualAccountAction(input: unknown) {
         type: data.type,
         balance: data.balance.toFixed(2),
         currency: data.currency,
+        ...(data.ownership ? { ownership: data.ownership } : {}),
+        ...(data.monthlyAllowance !== undefined
+          ? { monthlyAllowance: allowanceStr ?? null }
+          : {}),
         lastSyncAt: new Date(),
       },
     });
@@ -44,6 +70,8 @@ export async function upsertManualAccountAction(input: unknown) {
         type: data.type,
         balance: data.balance.toFixed(2),
         currency: data.currency,
+        ownership: data.ownership ?? AccountOwnership.PERSONAL,
+        monthlyAllowance: allowanceStr ?? null,
         lastSyncAt: new Date(),
       },
     });
@@ -51,6 +79,33 @@ export async function upsertManualAccountAction(input: unknown) {
 
   await upsertDailyNetWorthSnapshot();
   revalidatePath("/", "layout");
+
+  return { ok: true };
+}
+
+/**
+ * Updates account ownership classification (PERSONAL / BENEFIT / THIRD_PARTY)
+ * and optional monthly benefit allowance (e.g. VR/VA monthly quota).
+ */
+export async function updateAccountProfileAction(input: unknown) {
+  await requireAuthorizedUser();
+  const data = updateAccountProfileSchema.parse(input);
+
+  await prisma.account.update({
+    where: { id: data.accountId },
+    data: {
+      ownership: data.ownership,
+      monthlyAllowance:
+        data.monthlyAllowance !== null
+          ? data.monthlyAllowance.toFixed(2)
+          : null,
+    },
+  });
+
+  revalidatePath("/");
+  revalidatePath("/gastos");
+  revalidatePath("/regras");
+  revalidatePath("/transacoes");
 
   return { ok: true };
 }
