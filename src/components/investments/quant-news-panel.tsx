@@ -253,7 +253,7 @@ export function QuantNewsPanel({
           ) : null}
         </CardHeader>
 
-        <CardContent className="space-y-4">
+        <CardContent className="min-w-0 space-y-4">
           {quantAnalysis && quantAnalysis.concentrationAlerts.length > 0 ? (
             <div className="space-y-1.5 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-xs">
               <div className="flex items-center gap-1.5 font-semibold text-amber-700 dark:text-amber-400">
@@ -269,8 +269,7 @@ export function QuantNewsPanel({
           ) : null}
 
           {quantAnalysis && quantAnalysis.fundamentalScores.length > 0 ? (
-            <div className="overflow-x-auto">
-              <Table>
+            <Table>
                 <TableHeader>
                   <TableRow>
                     <TableHead>Ticker</TableHead>
@@ -339,7 +338,7 @@ export function QuantNewsPanel({
                         <TableCell className="text-right">
                           {formatMetric(score.metrics.netDebtToEbitda, "x")}
                         </TableCell>
-                        <TableCell className="max-w-xs text-xs text-muted-foreground">
+                        <TableCell className="min-w-[180px] max-w-[260px] whitespace-normal text-xs leading-relaxed text-muted-foreground">
                           {score.highlights.length > 0
                             ? score.highlights.join(" • ")
                             : `Dados parciais (${score.availableMetricsCount}/6 métricas)`}
@@ -349,7 +348,6 @@ export function QuantNewsPanel({
                   })}
                 </TableBody>
               </Table>
-            </div>
           ) : (
             <div className="rounded-lg border border-dashed p-4 text-center text-xs text-muted-foreground">
               Cadastre ou sincronize Ações BR, FIIs ou Stocks para visualizar o
