@@ -13,12 +13,14 @@ import {
 import {
   ArrowUpDown,
   Check,
+  ChevronRight,
   Download,
   HelpCircle,
   Link2,
   Pencil,
   Plus,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   X,
@@ -114,6 +116,25 @@ interface TransactionsViewProps {
   transactions: TransactionRow[];
 }
 
+function formatDayGroupLabel(dateIso: string): string {
+  const dateKey = dateIso.slice(0, 10);
+  const now = new Date();
+  const todayKey = now.toISOString().slice(0, 10);
+  const yesterdayKey = new Date(now.getTime() - 86_400_000)
+    .toISOString()
+    .slice(0, 10);
+
+  if (dateKey === todayKey) return "Hoje";
+  if (dateKey === yesterdayKey) return "Ontem";
+
+  return new Date(dateIso).toLocaleDateString("pt-BR", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+}
+
 export function TransactionsView({
   accounts,
   transactions,
@@ -180,6 +201,61 @@ export function TransactionsView({
   const [ruleExplanation, setRuleExplanation] = useState("");
   const [ruleApplyRetro, setRuleApplyRetro] = useState(true);
   const [ruleFeedback, setRuleFeedback] = useState<string | null>(null);
+
+  // Mobile collapsible filters & Detail Drawer state
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
+  const [detailTx, setDetailTx] = useState<TransactionRow | null>(null);
+  const [detailEditing, setDetailEditing] = useState(false);
+
+  const activeFiltersCount = useMemo(() => {
+    let count = 0;
+    if (accountFilter !== "ALL") count += 1;
+    if (typeFilter !== "ALL") count += 1;
+    if (categoryFilter !== "ALL") count += 1;
+    if (recurrenceFilter !== "ALL") count += 1;
+    if (periodFilter !== "ALL") count += 1;
+    if (showInternal) count += 1;
+    return count;
+  }, [
+    accountFilter,
+    typeFilter,
+    categoryFilter,
+    recurrenceFilter,
+    periodFilter,
+    showInternal,
+  ]);
+
+  function openDetailDrawer(tx: TransactionRow) {
+    setDetailTx(tx);
+    setDetailEditing(false);
+    setEditDescription(tx.description);
+    setEditCategory(tx.category);
+    setEditExplanation(tx.explanation);
+    setEditRecurrence(tx.recurrenceType);
+  }
+
+  function handleSaveDetailEdit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!detailTx) return;
+    startTransition(async () => {
+      await updateTransactionInlineAction({
+        id: detailTx.id,
+        description: editDescription,
+        category: editCategory,
+        explanation: editExplanation,
+        recurrenceType: editRecurrence,
+      });
+      setDetailTx({
+        ...detailTx,
+        description: editDescription,
+        category: editCategory,
+        explanation: editExplanation,
+        recurrenceType: editRecurrence,
+      });
+      setDetailEditing(false);
+      router.refresh();
+    });
+  }
 
   const categories = useMemo(() => {
     const set = new Set(transactions.map((t) => t.category));
@@ -657,12 +733,12 @@ export function TransactionsView({
           return (
             <div
               className={cn(
-                "whitespace-nowrap font-semibold",
+                "whitespace-nowrap font-semibold tabular-nums",
                 tx.isInternalTransfer
                   ? "text-muted-foreground"
                   : isIncome
-                    ? "text-emerald-600"
-                    : "text-rose-600",
+                    ? "text-emerald-500"
+                    : "text-rose-500",
               )}
             >
               {isIncome ? "+" : "-"}
@@ -780,12 +856,12 @@ export function TransactionsView({
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">
-            Transações & Explicações
+          <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">
+            Extrato
           </h1>
-          <p className="text-sm text-muted-foreground">
-            Extrato consolidado com classificação automática, edição rápida e
-            criação de regras.
+          <p className="text-xs text-muted-foreground sm:text-sm">
+            Toque em qualquer lançamento para ver detalhes, editar categoria ou
+            criar uma regra automática.
           </p>
         </div>
 
@@ -793,6 +869,7 @@ export function TransactionsView({
           <Button
             type="button"
             variant="outline"
+            size="sm"
             disabled={filteredData.length === 0}
             onClick={() =>
               triggerCsvDownload(
@@ -826,16 +903,17 @@ export function TransactionsView({
               )
             }
           >
-            <Download className="mr-1.5 h-4 w-4" />
+            <Download className="mr-1.5 h-3.5 w-3.5" />
             Exportar CSV
           </Button>
 
           <Button
             type="button"
+            size="sm"
             onClick={() => setNewTxOpen(true)}
             disabled={accounts.length === 0}
           >
-            <Plus className="mr-2 h-4 w-4" />
+            <Plus className="mr-1.5 h-4 w-4" />
             Nova Transação
           </Button>
         </div>
@@ -906,21 +984,41 @@ export function TransactionsView({
         </div>
       ) : null}
 
-      {/* Filters */}
+      {/* Filters (compact collapsible on mobile, full grid on desktop) */}
       <Card>
-        <CardHeader className="pb-3">
-          <CardTitle className="text-sm font-medium">Filtros</CardTitle>
-        </CardHeader>
-        <CardContent className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
-          <div className="relative lg:col-span-2">
-            <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-            <Input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Buscar descrição, categoria ou explicação..."
-              className="pl-8"
-            />
+        <CardContent className="space-y-3 p-3.5 sm:p-4">
+          <div className="flex items-center gap-2">
+            <div className="relative flex-1">
+              <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+              <Input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Buscar descrição, categoria ou explicação..."
+                className="pl-8"
+              />
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant={
+                mobileFiltersOpen || activeFiltersCount > 0
+                  ? "secondary"
+                  : "outline"
+              }
+              className="shrink-0 md:hidden"
+              onClick={() => setMobileFiltersOpen((prev) => !prev)}
+            >
+              <SlidersHorizontal className="mr-1.5 h-3.5 w-3.5" />
+              Filtros{activeFiltersCount > 0 ? ` (${activeFiltersCount})` : ""}
+            </Button>
           </div>
+
+          <div
+            className={cn(
+              "grid gap-2.5 sm:grid-cols-2 lg:grid-cols-6",
+              mobileFiltersOpen ? "grid" : "hidden md:grid",
+            )}
+          >
 
           <Select value={accountFilter} onValueChange={setAccountFilter}>
             <SelectTrigger>
@@ -1004,223 +1102,110 @@ export function TransactionsView({
             />
             Mostrar transferências internas / faturas
           </label>
+          </div>
         </CardContent>
       </Card>
 
-      {/* TanStack Table */}
-      <Card>
+      {/* Statement List (Day-Grouped Minimalist on Mobile, Clean Table on Desktop) */}
+      <Card className="min-w-0 overflow-hidden">
         <CardContent className="p-0">
-          {/* Mobile Native Cards */}
-          <div className="divide-y md:hidden">
+          {/* Mobile Day-Grouped Minimalist List */}
+          <div className="md:hidden">
             {table.getRowModel().rows.length > 0 ? (
-              table.getRowModel().rows.map((row) => {
-                const tx = row.original;
-                const isIncome = tx.type === TransactionType.INCOME;
-                const isEditing = editingId === tx.id;
-                const needsSpecification = isUnspecifiedPurchase(tx);
-                const method = detectPaymentMethod(
-                  tx.rawDescription,
-                  tx.description,
-                  tx.accountType,
-                );
+              (() => {
+                const groups: Array<{
+                  dayKey: string;
+                  label: string;
+                  rows: TransactionRow[];
+                }> = [];
+                for (const row of table.getRowModel().rows) {
+                  const tx = row.original;
+                  const dayKey = tx.dateIso.slice(0, 10);
+                  const lastGroup = groups[groups.length - 1];
+                  if (lastGroup && lastGroup.dayKey === dayKey) {
+                    lastGroup.rows.push(tx);
+                  } else {
+                    groups.push({
+                      dayKey,
+                      label: formatDayGroupLabel(tx.dateIso),
+                      rows: [tx],
+                    });
+                  }
+                }
 
-                return (
-                  <div
-                    key={`m-${tx.id}`}
-                    className={cn(
-                      "space-y-2 p-3.5",
-                      tx.isInternalTransfer && "opacity-75",
-                    )}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0 flex-1 space-y-1">
-                        {isEditing ? (
-                          <Input
-                            value={editDescription}
-                            onChange={(e) => setEditDescription(e.target.value)}
-                            className="h-8 text-base font-medium sm:text-xs"
-                            aria-label="O que foi a compra"
-                          />
-                        ) : (
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="text-sm font-medium leading-snug">
-                              {tx.description}
-                            </span>
-                            {tx.isInternalTransfer ? (
-                              <Badge variant="outline" className="text-[10px]">
-                                Interna
-                              </Badge>
-                            ) : null}
-                          </div>
-                        )}
-                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-                          <span>{formatDateBr(tx.dateIso)}</span>
-                          <span>•</span>
-                          <span className="truncate">
-                            {tx.institution} · {tx.accountName}
-                          </span>
-                        </div>
-                      </div>
-
-                      <div
-                        className={cn(
-                          "shrink-0 text-right text-sm font-semibold whitespace-nowrap",
-                          tx.isInternalTransfer
-                            ? "text-muted-foreground"
-                            : isIncome
-                              ? "text-emerald-600"
-                              : "text-rose-600",
-                        )}
-                      >
-                        {isIncome ? "+" : "-"}
-                        {formatMoney(tx.amount, tx.currency)}
-                      </div>
+                return groups.map((group) => (
+                  <div key={group.dayKey}>
+                    <div className="border-y bg-secondary/40 px-4 py-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground first:border-t-0">
+                      {group.label}
                     </div>
+                    <div className="divide-y">
+                      {group.rows.map((tx) => {
+                        const isIncome = tx.type === TransactionType.INCOME;
+                        const needsSpecification = isUnspecifiedPurchase(tx);
+                        const method = detectPaymentMethod(
+                          tx.rawDescription,
+                          tx.description,
+                          tx.accountType,
+                        );
 
-                    {isEditing ? (
-                      <div className="space-y-2">
-                        <Input
-                          value={editCategory}
-                          onChange={(e) => setEditCategory(e.target.value)}
-                          className="h-8 text-base sm:text-xs"
-                          aria-label="Categoria"
-                        />
-                        <Select
-                          value={editRecurrence}
-                          onValueChange={(val) =>
-                            setEditRecurrence(val as RecurrenceType)
-                          }
-                        >
-                          <SelectTrigger className="h-8 text-xs">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {Object.values(RecurrenceType).map((rec) => (
-                              <SelectItem key={rec} value={rec}>
-                                {RECURRENCE_LABELS[rec]}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                        <Input
-                          value={editExplanation}
-                          onChange={(e) => setEditExplanation(e.target.value)}
-                          className="h-8 text-base sm:text-xs"
-                          aria-label="Explicação"
-                        />
-                      </div>
-                    ) : (
-                      <div className="line-clamp-2 rounded-md bg-muted/60 px-2.5 py-1.5 text-xs text-muted-foreground">
-                        {tx.explanation}
-                      </div>
-                    )}
+                        return (
+                          <button
+                            key={`m-${tx.id}`}
+                            type="button"
+                            onClick={() => openDetailDrawer(tx)}
+                            className={cn(
+                              "flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors duration-150 active:bg-secondary/60",
+                              tx.isInternalTransfer && "opacity-70",
+                            )}
+                          >
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="flex items-center gap-1.5">
+                                <span className="truncate text-sm font-medium text-foreground">
+                                  {tx.description}
+                                </span>
+                                {needsSpecification ? (
+                                  <span
+                                    className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500"
+                                    title="Precisa especificar"
+                                  />
+                                ) : null}
+                              </div>
+                              <div className="truncate text-xs text-muted-foreground">
+                                {tx.institution} · {method.label}
+                                {tx.isInternalTransfer ? " · Interna" : ""}
+                              </div>
+                            </div>
 
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Badge variant="secondary" className="text-[10px]">
-                          {tx.category}
-                        </Badge>
-                        <Badge
-                          variant={
-                            method.kind === "APPLE_PAY" ? "default" : "outline"
-                          }
-                          className="text-[10px]"
-                        >
-                          {method.label}
-                        </Badge>
-                        <span className="text-[10px] text-muted-foreground">
-                          {RECURRENCE_LABELS[tx.recurrenceType]}
-                        </span>
-                      </div>
-
-                      {isEditing ? (
-                        <div className="flex items-center gap-1">
-                          <Button
-                            type="button"
-                            size="icon"
-                            variant="ghost"
-                            className="h-7 w-7"
-                            disabled={isPending}
-                            onClick={() => saveInlineEdit(tx.id)}
-                            aria-label="Salvar edição"
-                          >
-                            <Check className="h-4 w-4 text-emerald-600" />
-                          </Button>
-                          <Button
-                            type="button"
-                            size="icon"
-                            variant="ghost"
-                            className="h-7 w-7"
-                            onClick={() => setEditingId(null)}
-                            aria-label="Cancelar edição"
-                          >
-                            <X className="h-4 w-4" />
-                          </Button>
-                        </div>
-                      ) : (
-                        <div className="flex items-center gap-0.5">
-                          {needsSpecification ? (
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              className="mr-1 h-7 border-amber-500/40 bg-amber-500/10 px-2 text-[10px] text-amber-600 dark:text-amber-400"
-                              onClick={() => openSpecifyDialog(tx)}
-                            >
-                              <HelpCircle className="mr-1 h-3 w-3" />
-                              Especificar
-                            </Button>
-                          ) : (
-                            <Button
-                              type="button"
-                              size="icon"
-                              variant="ghost"
-                              className="h-7 w-7"
-                              onClick={() => openSpecifyDialog(tx)}
-                              aria-label="Especificar compra"
-                            >
-                              <HelpCircle className="h-3.5 w-3.5 text-blue-500" />
-                            </Button>
-                          )}
-                          <Button
-                            type="button"
-                            size="icon"
-                            variant="ghost"
-                            className="h-7 w-7"
-                            onClick={() => startInlineEdit(tx)}
-                            aria-label="Editar transação"
-                          >
-                            <Pencil className="h-3.5 w-3.5" />
-                          </Button>
-                          <Button
-                            type="button"
-                            size="icon"
-                            variant="ghost"
-                            className="h-7 w-7"
-                            onClick={() => openRuleDialogFromTx(tx)}
-                            aria-label="Criar regra a partir desta transação"
-                          >
-                            <Sparkles className="h-3.5 w-3.5 text-amber-500" />
-                          </Button>
-                          <Button
-                            type="button"
-                            size="icon"
-                            variant="ghost"
-                            className="h-7 w-7"
-                            disabled={isPending}
-                            onClick={() => handleDeleteTransaction(tx.id)}
-                            aria-label="Excluir lançamento"
-                          >
-                            <Trash2 className="h-3.5 w-3.5 text-destructive" />
-                          </Button>
-                        </div>
-                      )}
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              <div className="text-right">
+                                <div
+                                  className={cn(
+                                    "whitespace-nowrap text-sm font-semibold tabular-nums",
+                                    tx.isInternalTransfer
+                                      ? "text-muted-foreground"
+                                      : isIncome
+                                        ? "text-emerald-500"
+                                        : "text-rose-500",
+                                  )}
+                                >
+                                  {isIncome ? "+" : "-"}
+                                  {formatMoney(tx.amount, tx.currency)}
+                                </div>
+                                <div className="max-w-[110px] truncate text-[11px] text-muted-foreground">
+                                  {tx.category}
+                                </div>
+                              </div>
+                              <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground/60" />
+                            </div>
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
-                );
-              })
+                ));
+              })()
             ) : (
-              <div className="py-10 text-center text-xs text-muted-foreground">
+              <div className="py-12 text-center text-xs text-muted-foreground">
                 Nenhuma transação encontrada para os filtros aplicados.
               </div>
             )}
@@ -1249,9 +1234,20 @@ export function TransactionsView({
                   table.getRowModel().rows.map((row) => (
                     <TableRow
                       key={row.id}
-                      className={
-                        row.original.isInternalTransfer ? "opacity-75" : undefined
-                      }
+                      onClick={(e) => {
+                        const target = e.target as HTMLElement;
+                        if (
+                          editingId === row.original.id ||
+                          target.closest("button, input, select, a")
+                        ) {
+                          return;
+                        }
+                        openDetailDrawer(row.original);
+                      }}
+                      className={cn(
+                        "cursor-pointer transition-colors duration-150 hover:bg-secondary/40",
+                        row.original.isInternalTransfer && "opacity-75",
+                      )}
                     >
                       {row.getVisibleCells().map((cell) => (
                         <TableCell
@@ -1687,6 +1683,242 @@ export function TransactionsView({
           ) : null}
         </DialogContent>
       </Dialog>
+
+      {/* Transaction Detail Drawer (Bottom Sheet on Mobile, Side Sheet on Desktop) */}
+      {detailTx ? (
+        <div className="fixed inset-0 z-50">
+          <div
+            className="fixed inset-0 bg-black/60 backdrop-blur-[2px]"
+            onClick={() => {
+              setDetailTx(null);
+              setDetailEditing(false);
+            }}
+            aria-hidden="true"
+          />
+          <aside
+            role="dialog"
+            aria-label="Detalhes do lançamento"
+            className="fixed inset-x-0 bottom-0 z-50 flex max-h-[88dvh] flex-col overflow-hidden rounded-t-2xl border-t bg-card pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl lg:inset-y-0 lg:right-0 lg:left-auto lg:max-h-none lg:w-full lg:max-w-md lg:rounded-none lg:border-t-0 lg:border-l lg:pb-0"
+          >
+            <div className="mx-auto mt-2.5 h-1 w-10 rounded-full bg-muted-foreground/30 lg:hidden" />
+
+            <div className="flex items-start justify-between gap-3 border-b px-5 py-4">
+              <div className="min-w-0 space-y-1">
+                <div className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                  {formatDateBr(detailTx.dateIso)} · {detailTx.institution}
+                </div>
+                <div
+                  className={cn(
+                    "text-2xl font-semibold tabular-nums",
+                    detailTx.isInternalTransfer
+                      ? "text-muted-foreground"
+                      : detailTx.type === TransactionType.INCOME
+                        ? "text-emerald-500"
+                        : "text-rose-500",
+                  )}
+                >
+                  {detailTx.type === TransactionType.INCOME ? "+" : "-"}
+                  {formatMoney(detailTx.amount, detailTx.currency)}
+                </div>
+              </div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="h-8 w-8 shrink-0"
+                onClick={() => {
+                  setDetailTx(null);
+                  setDetailEditing(false);
+                }}
+                aria-label="Fechar detalhes"
+              >
+                <X className="h-4 w-4" />
+              </Button>
+            </div>
+
+            <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
+              {detailEditing ? (
+                <form onSubmit={handleSaveDetailEdit} className="space-y-3">
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-muted-foreground">
+                      Descrição
+                    </label>
+                    <Input
+                      value={editDescription}
+                      onChange={(e) => setEditDescription(e.target.value)}
+                      required
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-muted-foreground">
+                      Categoria
+                    </label>
+                    <Input
+                      value={editCategory}
+                      onChange={(e) => setEditCategory(e.target.value)}
+                      required
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-muted-foreground">
+                      Recorrência
+                    </label>
+                    <Select
+                      value={editRecurrence}
+                      onValueChange={(v) =>
+                        setEditRecurrence(v as RecurrenceType)
+                      }
+                    >
+                      <SelectTrigger>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {Object.values(RecurrenceType).map((rec) => (
+                          <SelectItem key={rec} value={rec}>
+                            {RECURRENCE_LABELS[rec]}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-muted-foreground">
+                      Explicação
+                    </label>
+                    <Input
+                      value={editExplanation}
+                      onChange={(e) => setEditExplanation(e.target.value)}
+                    />
+                  </div>
+                  <div className="flex gap-2 pt-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="flex-1"
+                      onClick={() => setDetailEditing(false)}
+                    >
+                      Cancelar
+                    </Button>
+                    <Button
+                      type="submit"
+                      className="flex-1"
+                      disabled={isPending}
+                    >
+                      {isPending ? "Salvando..." : "Salvar alterações"}
+                    </Button>
+                  </div>
+                </form>
+              ) : (
+                <>
+                  <div className="space-y-1">
+                    <div className="text-xs text-muted-foreground">
+                      Descrição
+                    </div>
+                    <div className="text-sm font-medium">
+                      {detailTx.description}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3 rounded-xl border bg-secondary/35 p-3.5 text-xs">
+                    <div>
+                      <div className="text-muted-foreground">Conta</div>
+                      <div className="mt-0.5 font-medium">
+                        {detailTx.accountName}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-muted-foreground">Meio</div>
+                      <div className="mt-0.5 font-medium">
+                        {
+                          detectPaymentMethod(
+                            detailTx.rawDescription,
+                            detailTx.description,
+                            detailTx.accountType,
+                          ).label
+                        }
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-muted-foreground">Categoria</div>
+                      <div className="mt-0.5 font-medium">
+                        {detailTx.category}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-muted-foreground">Recorrência</div>
+                      <div className="mt-0.5 font-medium">
+                        {RECURRENCE_LABELS[detailTx.recurrenceType]}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="text-xs text-muted-foreground">
+                      Explicação / Contexto
+                    </div>
+                    <div className="rounded-xl border bg-secondary/35 p-3 text-xs leading-relaxed text-foreground">
+                      {detailTx.explanation || "Sem explicação registrada."}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 pt-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        const target = detailTx;
+                        setDetailTx(null);
+                        openSpecifyDialog(target);
+                      }}
+                    >
+                      <HelpCircle className="mr-1.5 h-3.5 w-3.5 text-sky-400" />
+                      Especificar
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setDetailEditing(true)}
+                    >
+                      <Pencil className="mr-1.5 h-3.5 w-3.5" />
+                      Editar
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        const target = detailTx;
+                        setDetailTx(null);
+                        openRuleDialogFromTx(target);
+                      }}
+                    >
+                      <Sparkles className="mr-1.5 h-3.5 w-3.5 text-gold" />
+                      Criar Regra
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="text-destructive hover:text-destructive"
+                      disabled={isPending}
+                      onClick={() => {
+                        const id = detailTx.id;
+                        setDetailTx(null);
+                        handleDeleteTransaction(id);
+                      }}
+                    >
+                      <Trash2 className="mr-1.5 h-3.5 w-3.5" />
+                      Excluir
+                    </Button>
+                  </div>
+                </>
+              )}
+            </div>
+          </aside>
+        </div>
+      ) : null}
     </div>
   );
 }

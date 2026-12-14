@@ -10,19 +10,19 @@ const inter = Inter({
 });
 
 export const metadata: Metadata = {
-  title: "Personal Finance & Wealth Hub",
+  title: "Vault Wealth — Private Finance",
   description:
-    "Painel pessoal privado para consolidação financeira, investimentos e recomendações.",
+    "Painel privado para consolidação financeira, investimentos e análise quantitativa.",
   manifest: "/manifest.json",
   appleWebApp: {
     capable: true,
     statusBarStyle: "black",
-    title: "Wealth Hub",
+    title: "Vault",
   },
 };
 
 export const viewport: Viewport = {
-  themeColor: "#09090b",
+  themeColor: "#090B10",
   width: "device-width",
   initialScale: 1,
 };

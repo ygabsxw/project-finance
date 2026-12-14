@@ -1,9 +1,22 @@
 "use client";
 
 import { RecurrenceType, TransactionType } from "@prisma/client";
-import { Pencil, Play, Plus, Power, Trash2 } from "lucide-react";
+import {
+  ArrowRight,
+  Eye,
+  EyeOff,
+  Moon,
+  Pencil,
+  Play,
+  Plus,
+  Power,
+  Sun,
+  Trash2,
+} from "lucide-react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
+import packageJson from "../../../package.json";
 import {
   deleteBudgetLimitAction,
   deleteClassificationRuleAction,
@@ -17,6 +30,7 @@ import {
   type AccountPreferenceItem,
 } from "@/components/rules/account-preferences-card";
 import { useCurrency } from "@/components/providers/currency-provider";
+import { useTheme } from "@/components/providers/theme-provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -43,6 +57,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { RECURRENCE_LABELS, TRANSACTION_TYPE_LABELS } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
@@ -83,7 +98,15 @@ export function RulesAndBudgetsView({
   accounts = [],
 }: RulesAndBudgetsViewProps) {
   const router = useRouter();
-  const { formatMoney } = useCurrency();
+  const {
+    currency,
+    setCurrency,
+    privacyMode,
+    togglePrivacyMode,
+    usdBrlRate,
+    formatMoney,
+  } = useCurrency();
+  const { theme, toggleTheme } = useTheme();
   const [isPending, startTransition] = useTransition();
   const [feedback, setFeedback] = useState<string | null>(null);
 
@@ -262,264 +285,475 @@ export function RulesAndBudgetsView({
   }
 
   return (
-    <div className="space-y-8">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">
-            Regras de Explicação & Orçamentos
-          </h1>
-          <p className="text-sm text-muted-foreground">
-            Configure padrões automáticos para explicar lançamentos e defina
-            tetos mensais por categoria.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            onClick={handleReprocessAll}
-            disabled={isPending}
-          >
-            <Play className="mr-2 h-4 w-4" />
-            Reprocessar Transações
-          </Button>
-          <Button type="button" onClick={openNewRuleModal}>
-            <Plus className="mr-2 h-4 w-4" />
-            Nova Regra
-          </Button>
-        </div>
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight">Configurações</h1>
+        <p className="text-sm text-muted-foreground">
+          Gerencie titularidade das contas, tetos de orçamento, regras
+          automáticas e preferências do sistema.
+        </p>
       </div>
 
       {feedback ? (
-        <div className="rounded-md border border-emerald-500/40 bg-emerald-500/10 px-4 py-2 text-sm text-emerald-700 dark:text-emerald-300">
+        <div className="rounded-lg border border-gold/40 bg-gold/10 px-4 py-2.5 text-sm text-foreground">
           {feedback}
         </div>
       ) : null}
 
-      {/* Classification Rules Section */}
-      <section className="space-y-4">
-        <h2 className="text-lg font-semibold tracking-tight">
-          Regras de Classificação ({rules.length})
-        </h2>
+      <Tabs defaultValue="accounts" className="space-y-5">
+        <TabsList className="grid h-auto w-full grid-cols-2 gap-1 sm:inline-flex sm:w-fit">
+          <TabsTrigger value="accounts" className="text-xs sm:text-sm">
+            <span className="sm:hidden">Contas</span>
+            <span className="hidden sm:inline">Contas &amp; Titularidade</span>
+          </TabsTrigger>
+          <TabsTrigger value="budgets" className="text-xs sm:text-sm">
+            Orçamentos ({budgets.length})
+          </TabsTrigger>
+          <TabsTrigger value="rules" className="text-xs sm:text-sm">
+            Regras ({rules.length})
+          </TabsTrigger>
+          <TabsTrigger value="system" className="text-xs sm:text-sm">
+            Sistema
+          </TabsTrigger>
+        </TabsList>
 
-        <div className="grid gap-4 md:grid-cols-2">
-          {rules.map((rule) => (
-            <Card
-              key={rule.id}
-              className={cn(!rule.isActive && "opacity-65")}
+        {/* Tab 1: Contas & Titularidade */}
+        <TabsContent value="accounts" className="space-y-4">
+          <AccountPreferencesCard accounts={accounts} />
+        </TabsContent>
+
+        {/* Tab 2: Orçamentos */}
+        <TabsContent value="budgets" className="space-y-4">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h2 className="text-base font-semibold tracking-tight">
+                Tetos de Orçamento Mensal
+              </h2>
+              <p className="text-xs text-muted-foreground sm:text-sm">
+                Consumo apurado no mês corrente (desconsiderando transferências
+                internas).
+              </p>
+            </div>
+            <Button
+              type="button"
+              onClick={() => openNewBudgetModal()}
+              className="w-full sm:w-auto"
             >
-              <CardHeader className="pb-2">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2">
-                      <CardTitle className="text-base">{rule.name}</CardTitle>
-                      <Badge variant={rule.isActive ? "secondary" : "outline"}>
-                        {rule.isActive ? "Ativa" : "Pausada"}
-                      </Badge>
+              <Plus className="mr-2 h-4 w-4" />
+              Novo Teto
+            </Button>
+          </div>
+
+          {budgets.length > 0 ? (
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {budgets.map((budget) => {
+                const pct =
+                  budget.monthlyLimit > 0
+                    ? (budget.currentSpentBrl / budget.monthlyLimit) * 100
+                    : 0;
+                const isOver = pct > 100;
+                const isWarning = pct >= 80 && pct <= 100;
+
+                return (
+                  <Card
+                    key={budget.id}
+                    className={cn(
+                      isOver
+                        ? "border-destructive/50"
+                        : isWarning
+                          ? "border-amber-500/50"
+                          : undefined,
+                    )}
+                  >
+                    <CardHeader className="flex flex-row items-start justify-between gap-2 pb-2">
+                      <div className="min-w-0">
+                        <CardTitle className="truncate text-base">
+                          {budget.category}
+                        </CardTitle>
+                        <CardDescription className="tabular-nums">
+                          {formatMoney(budget.currentSpentBrl)} de{" "}
+                          {formatMoney(budget.monthlyLimit)}
+                        </CardDescription>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1">
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="ghost"
+                          onClick={() => openNewBudgetModal(budget)}
+                          aria-label="Editar teto"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="ghost"
+                          disabled={isPending}
+                          onClick={() => handleDeleteBudget(budget.id)}
+                          aria-label="Excluir teto"
+                        >
+                          <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                        </Button>
+                      </div>
+                    </CardHeader>
+
+                    <CardContent className="space-y-2">
+                      <Progress value={Math.min(100, pct)} className="h-2" />
+                      <div className="flex items-center justify-between text-xs">
+                        <span
+                          className={cn(
+                            "font-medium tabular-nums",
+                            isOver
+                              ? "text-rose-500"
+                              : isWarning
+                                ? "text-amber-500"
+                                : "text-emerald-500",
+                          )}
+                        >
+                          {pct.toFixed(0)}% utilizado
+                        </span>
+                        <Badge
+                          variant={
+                            isOver
+                              ? "destructive"
+                              : isWarning
+                                ? "secondary"
+                                : "outline"
+                          }
+                        >
+                          {isOver
+                            ? "Estourado"
+                            : isWarning
+                              ? "Atenção"
+                              : "Dentro"}
+                        </Badge>
+                      </div>
+                    </CardContent>
+                  </Card>
+                );
+              })}
+            </div>
+          ) : (
+            <Card>
+              <CardContent className="py-10 text-center text-sm text-muted-foreground">
+                Nenhum teto de orçamento cadastrado ainda. Clique em &ldquo;Novo
+                Teto&rdquo; para acompanhar seus limites mensais por categoria.
+              </CardContent>
+            </Card>
+          )}
+        </TabsContent>
+
+        {/* Tab 3: Regras Automáticas */}
+        <TabsContent value="rules" className="space-y-4">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h2 className="text-base font-semibold tracking-tight">
+                Regras de Classificação Automática
+              </h2>
+              <p className="text-xs text-muted-foreground sm:text-sm">
+                Defina padrões para categorizar e explicar lançamentos
+                automaticamente na sincronização.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={handleReprocessAll}
+                disabled={isPending}
+              >
+                <Play className="mr-2 h-4 w-4" />
+                Reprocessar
+              </Button>
+              <Button type="button" onClick={openNewRuleModal}>
+                <Plus className="mr-2 h-4 w-4" />
+                Nova Regra
+              </Button>
+            </div>
+          </div>
+
+          {rules.length > 0 ? (
+            <div className="grid gap-4 md:grid-cols-2">
+              {rules.map((rule) => (
+                <Card
+                  key={rule.id}
+                  className={cn(!rule.isActive && "opacity-65")}
+                >
+                  <CardHeader className="pb-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <CardTitle className="truncate text-base">
+                            {rule.name}
+                          </CardTitle>
+                          <Badge
+                            variant={rule.isActive ? "secondary" : "outline"}
+                          >
+                            {rule.isActive ? "Ativa" : "Pausada"}
+                          </Badge>
+                        </div>
+                        <CardDescription>
+                          Prioridade {rule.priority} • Categoria:{" "}
+                          <span className="font-medium text-foreground">
+                            {rule.targetCategory}
+                          </span>{" "}
+                          ({RECURRENCE_LABELS[rule.targetRecurrenceType]})
+                        </CardDescription>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1">
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="ghost"
+                          disabled={isPending}
+                          onClick={() => handleToggleRule(rule)}
+                          title={
+                            rule.isActive ? "Desativar regra" : "Ativar regra"
+                          }
+                          aria-label="Alternar status da regra"
+                        >
+                          <Power
+                            className={cn(
+                              "h-4 w-4",
+                              rule.isActive
+                                ? "text-emerald-500"
+                                : "text-muted-foreground",
+                            )}
+                          />
+                        </Button>
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="ghost"
+                          onClick={() => openEditRuleModal(rule)}
+                          aria-label="Editar regra"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="ghost"
+                          disabled={isPending}
+                          onClick={() => handleDeleteRule(rule.id)}
+                          aria-label="Excluir regra"
+                        >
+                          <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                        </Button>
+                      </div>
                     </div>
-                    <CardDescription>
-                      Prioridade {rule.priority} • Categoria:{" "}
-                      <span className="font-medium text-foreground">
-                        {rule.targetCategory}
-                      </span>{" "}
-                      ({RECURRENCE_LABELS[rule.targetRecurrenceType]})
-                    </CardDescription>
-                  </div>
+                  </CardHeader>
 
-                  <div className="flex items-center gap-1">
-                    <Button
-                      type="button"
-                      size="icon"
-                      variant="ghost"
-                      disabled={isPending}
-                      onClick={() => handleToggleRule(rule)}
-                      title={rule.isActive ? "Desativar regra" : "Ativar regra"}
-                      aria-label="Alternar status da regra"
-                    >
-                      <Power
-                        className={cn(
-                          "h-4 w-4",
-                          rule.isActive
-                            ? "text-emerald-600"
-                            : "text-muted-foreground",
-                        )}
-                      />
-                    </Button>
-                    <Button
-                      type="button"
-                      size="icon"
-                      variant="ghost"
-                      onClick={() => openEditRuleModal(rule)}
-                      aria-label="Editar regra"
-                    >
-                      <Pencil className="h-3.5 w-3.5" />
-                    </Button>
-                    <Button
-                      type="button"
-                      size="icon"
-                      variant="ghost"
-                      disabled={isPending}
-                      onClick={() => handleDeleteRule(rule.id)}
-                      aria-label="Excluir regra"
-                    >
-                      <Trash2 className="h-3.5 w-3.5 text-destructive" />
-                    </Button>
-                  </div>
-                </div>
+                  <CardContent className="space-y-2.5 text-xs">
+                    <div className="rounded-md bg-secondary/60 px-2.5 py-1.5 text-muted-foreground">
+                      {rule.generatedExplanation}
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5">
+                      {rule.institutionFilter ? (
+                        <Badge variant="outline">
+                          Banco: {rule.institutionFilter}
+                        </Badge>
+                      ) : null}
+                      {rule.transactionType ? (
+                        <Badge variant="outline">
+                          Tipo: {TRANSACTION_TYPE_LABELS[rule.transactionType]}
+                        </Badge>
+                      ) : null}
+                      {rule.keywordPattern ? (
+                        <Badge variant="outline">
+                          Texto: {rule.keywordPattern}
+                        </Badge>
+                      ) : null}
+                      {rule.minAmount !== null || rule.maxAmount !== null ? (
+                        <Badge variant="outline" className="tabular-nums">
+                          Valor: {rule.minAmount ?? 0} – {rule.maxAmount ?? "∞"}
+                        </Badge>
+                      ) : null}
+                      {rule.dayOfMonthStart !== null ||
+                      rule.dayOfMonthEnd !== null ? (
+                        <Badge variant="outline" className="tabular-nums">
+                          Dias: {rule.dayOfMonthStart ?? 1}–
+                          {rule.dayOfMonthEnd ?? 31}
+                        </Badge>
+                      ) : null}
+                    </div>
+                  </CardContent>
+                </Card>
+              ))}
+            </div>
+          ) : (
+            <Card>
+              <CardContent className="py-10 text-center text-sm text-muted-foreground">
+                Nenhuma regra automática cadastrada. Crie uma regra para
+                categorizar lançamentos recorrentes automaticamente.
+              </CardContent>
+            </Card>
+          )}
+        </TabsContent>
+
+        {/* Tab 4: Sistema & Aparência */}
+        <TabsContent value="system" className="space-y-4">
+          <div className="grid gap-4 md:grid-cols-2">
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Aparência &amp; Visibilidade</CardTitle>
+                <CardDescription>
+                  Preferências locais de exibição do Vault Wealth.
+                </CardDescription>
               </CardHeader>
-
-              <CardContent className="space-y-2.5 text-xs">
-                <div className="rounded-md bg-muted/70 px-2.5 py-1.5 text-muted-foreground">
-                  {rule.generatedExplanation}
+              <CardContent className="divide-y divide-border/60">
+                <div className="flex items-center justify-between gap-4 py-3 first:pt-0">
+                  <div>
+                    <p className="text-sm font-medium">Tema da Interface</p>
+                    <p className="text-xs text-muted-foreground">
+                      {theme === "dark"
+                        ? "Obsidian Dark ativo"
+                        : "Alabaster Light ativo"}
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={toggleTheme}
+                  >
+                    {theme === "dark" ? (
+                      <>
+                        <Sun className="mr-1.5 h-3.5 w-3.5 text-gold" />
+                        Modo Claro
+                      </>
+                    ) : (
+                      <>
+                        <Moon className="mr-1.5 h-3.5 w-3.5" />
+                        Modo Escuro
+                      </>
+                    )}
+                  </Button>
                 </div>
 
-                <div className="flex flex-wrap gap-1.5">
-                  {rule.institutionFilter ? (
-                    <Badge variant="outline">
-                      Banco: {rule.institutionFilter}
-                    </Badge>
-                  ) : null}
-                  {rule.transactionType ? (
-                    <Badge variant="outline">
-                      Tipo: {TRANSACTION_TYPE_LABELS[rule.transactionType]}
-                    </Badge>
-                  ) : null}
-                  {rule.keywordPattern ? (
-                    <Badge variant="outline">
-                      Texto: {rule.keywordPattern}
-                    </Badge>
-                  ) : null}
-                  {rule.minAmount !== null || rule.maxAmount !== null ? (
-                    <Badge variant="outline">
-                      Valor: {rule.minAmount ?? 0} – {rule.maxAmount ?? "∞"}
-                    </Badge>
-                  ) : null}
-                  {rule.dayOfMonthStart !== null ||
-                  rule.dayOfMonthEnd !== null ? (
-                    <Badge variant="outline">
-                      Dias: {rule.dayOfMonthStart ?? 1}–
-                      {rule.dayOfMonthEnd ?? 31}
-                    </Badge>
-                  ) : null}
+                <div className="flex items-center justify-between gap-4 py-3">
+                  <div>
+                    <p className="text-sm font-medium">Modo Privacidade</p>
+                    <p className="text-xs text-muted-foreground">
+                      Oculta valores monetários com máscara (R$ •••••) em locais
+                      públicos.
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    variant={privacyMode ? "default" : "outline"}
+                    size="sm"
+                    onClick={togglePrivacyMode}
+                  >
+                    {privacyMode ? (
+                      <>
+                        <EyeOff className="mr-1.5 h-3.5 w-3.5" />
+                        Oculto
+                      </>
+                    ) : (
+                      <>
+                        <Eye className="mr-1.5 h-3.5 w-3.5" />
+                        Visível
+                      </>
+                    )}
+                  </Button>
+                </div>
+
+                <div className="flex items-center justify-between gap-4 py-3 last:pb-0">
+                  <div>
+                    <p className="text-sm font-medium">Moeda de Exibição</p>
+                    <p className="text-xs text-muted-foreground tabular-nums">
+                      Câmbio atual: 1 USD = R$ {usdBrlRate.toFixed(2)}
+                    </p>
+                  </div>
+                  <div className="inline-flex rounded-lg border border-border bg-secondary p-0.5 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setCurrency("BRL")}
+                      className={cn(
+                        "rounded-md px-2.5 py-1 font-medium transition-colors duration-150",
+                        currency === "BRL"
+                          ? "bg-card text-foreground shadow-sm"
+                          : "text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      BRL
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCurrency("USD")}
+                      className={cn(
+                        "rounded-md px-2.5 py-1 font-medium transition-colors duration-150",
+                        currency === "USD"
+                          ? "bg-card text-foreground shadow-sm"
+                          : "text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      USD
+                    </button>
+                  </div>
                 </div>
               </CardContent>
             </Card>
-          ))}
-        </div>
-      </section>
 
-      {/* Budget Limits Section */}
-      <section className="space-y-4">
-        <div className="flex items-center justify-between gap-2">
-          <div>
-            <h2 className="text-lg font-semibold tracking-tight">
-              Tetos de Orçamento Mensal
-            </h2>
-            <p className="text-sm text-muted-foreground">
-              Consumo apurado no mês corrente (desconsiderando transferências
-              internas).
-            </p>
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">
+                  Exportação &amp; Sobre o Vault
+                </CardTitle>
+                <CardDescription>
+                  Atalhos rápidos de dados e informações da versão instalada.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="space-y-2">
+                  <Link
+                    href="/gastos"
+                    className="flex items-center justify-between rounded-lg border border-border/70 px-3.5 py-2.5 text-sm transition-colors duration-150 hover:bg-secondary/50"
+                  >
+                    <div>
+                      <p className="font-medium">Exportar Fluxo Mensal (CSV)</p>
+                      <p className="text-xs text-muted-foreground">
+                        Acesse o Fluxo de Caixa para baixar o relatório filtrado.
+                      </p>
+                    </div>
+                    <ArrowRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+                  </Link>
+
+                  <Link
+                    href="/transacoes"
+                    className="flex items-center justify-between rounded-lg border border-border/70 px-3.5 py-2.5 text-sm transition-colors duration-150 hover:bg-secondary/50"
+                  >
+                    <div>
+                      <p className="font-medium">Consultar Extrato Completo</p>
+                      <p className="text-xs text-muted-foreground">
+                        Edite categorias, adicione lançamentos e filtre por conta.
+                      </p>
+                    </div>
+                    <ArrowRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+                  </Link>
+                </div>
+
+                <div className="flex items-center justify-between rounded-lg border border-gold/25 bg-gold/5 px-3.5 py-2.5 text-xs">
+                  <span className="font-medium text-foreground">
+                    Vault Wealth
+                  </span>
+                  <Badge
+                    variant="outline"
+                    className="border-gold/40 font-mono text-[11px] text-gold tabular-nums"
+                  >
+                    v{packageJson.version}
+                  </Badge>
+                </div>
+              </CardContent>
+            </Card>
           </div>
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => openNewBudgetModal()}
-          >
-            <Plus className="mr-2 h-4 w-4" />
-            Novo Teto
-          </Button>
-        </div>
-
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {budgets.map((budget) => {
-            const pct =
-              budget.monthlyLimit > 0
-                ? (budget.currentSpentBrl / budget.monthlyLimit) * 100
-                : 0;
-            const isOver = pct > 100;
-            const isWarning = pct >= 80 && pct <= 100;
-
-            return (
-              <Card
-                key={budget.id}
-                className={cn(
-                  isOver
-                    ? "border-destructive/50"
-                    : isWarning
-                      ? "border-amber-500/50"
-                      : undefined,
-                )}
-              >
-                <CardHeader className="flex flex-row items-start justify-between gap-2 pb-2">
-                  <div>
-                    <CardTitle className="text-base">
-                      {budget.category}
-                    </CardTitle>
-                    <CardDescription>
-                      {formatMoney(budget.currentSpentBrl)} de{" "}
-                      {formatMoney(budget.monthlyLimit)}
-                    </CardDescription>
-                  </div>
-
-                  <div className="flex items-center gap-1">
-                    <Button
-                      type="button"
-                      size="icon"
-                      variant="ghost"
-                      onClick={() => openNewBudgetModal(budget)}
-                      aria-label="Editar teto"
-                    >
-                      <Pencil className="h-3.5 w-3.5" />
-                    </Button>
-                    <Button
-                      type="button"
-                      size="icon"
-                      variant="ghost"
-                      disabled={isPending}
-                      onClick={() => handleDeleteBudget(budget.id)}
-                      aria-label="Excluir teto"
-                    >
-                      <Trash2 className="h-3.5 w-3.5 text-destructive" />
-                    </Button>
-                  </div>
-                </CardHeader>
-
-                <CardContent className="space-y-2">
-                  <Progress value={Math.min(100, pct)} className="h-2.5" />
-                  <div className="flex items-center justify-between text-xs">
-                    <span
-                      className={cn(
-                        "font-medium",
-                        isOver
-                          ? "text-destructive"
-                          : isWarning
-                            ? "text-amber-600"
-                            : "text-emerald-600",
-                      )}
-                    >
-                      {pct.toFixed(0)}% utilizado
-                    </span>
-                    <Badge
-                      variant={
-                        isOver
-                          ? "destructive"
-                          : isWarning
-                            ? "secondary"
-                            : "outline"
-                      }
-                    >
-                      {isOver ? "Estourado" : isWarning ? "Atenção" : "Dentro"}
-                    </Badge>
-                  </div>
-                </CardContent>
-              </Card>
-            );
-          })}
-        </div>
-      </section>
-
-      <AccountPreferencesCard accounts={accounts} />
+        </TabsContent>
+      </Tabs>
 
       {/* Rule Dialog */}
       <Dialog open={ruleDialogOpen} onOpenChange={setRuleDialogOpen}>

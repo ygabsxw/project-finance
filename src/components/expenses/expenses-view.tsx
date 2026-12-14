@@ -236,6 +236,9 @@ export function ExpensesView({
   const [accountFilterMode, setAccountFilterMode] =
     useState<AccountFilterMode>("INCLUDE");
   const [selectedAccountIds, setSelectedAccountIds] = useState<string[]>([]);
+  const [breakdownView, setBreakdownView] = useState<
+    "category" | "split" | "merchants"
+  >("category");
   const [isPending, startTransition] = useTransition();
 
   // Card config modal state
@@ -1110,11 +1113,11 @@ export function ExpensesView({
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="grid gap-3 sm:grid-cols-3">
-            <div className="rounded-lg border bg-muted/30 p-3">
+            <div className="rounded-xl border bg-secondary/35 p-3.5">
               <div className="text-xs text-muted-foreground">
                 Salário + Renda Extra
               </div>
-              <div className="mt-1 text-xl font-bold text-emerald-600">
+              <div className="mt-1 text-xl font-semibold tabular-nums text-emerald-500">
                 {formatMoney(remunerationAndOwnership.personalIncomeBrl)}
               </div>
               <p className="mt-0.5 text-[11px] text-muted-foreground">
@@ -1130,11 +1133,11 @@ export function ExpensesView({
               ) : null}
             </div>
 
-            <div className="rounded-lg border bg-muted/30 p-3">
+            <div className="rounded-xl border bg-secondary/35 p-3.5">
               <div className="text-xs text-muted-foreground">
                 Benefícios (VR / VA)
               </div>
-              <div className="mt-1 text-xl font-bold text-blue-600 dark:text-blue-400">
+              <div className="mt-1 text-xl font-semibold tabular-nums text-sky-400">
                 {formatMoney(remunerationAndOwnership.effectiveBenefitsBrl)}
               </div>
               <p className="mt-0.5 text-[11px] text-muted-foreground">
@@ -1142,15 +1145,15 @@ export function ExpensesView({
                   ? "Baseado em entradas lançadas"
                   : remunerationAndOwnership.configuredAllowancesBrl > 0
                     ? "Baseado na cota mensal configurada"
-                    : "Configure a cota em Regras & Ajustes"}
+                    : "Configure a cota em Configurações"}
               </p>
             </div>
 
-            <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3">
+            <div className="rounded-xl border border-gold/30 bg-gold/5 p-3.5">
               <div className="text-xs text-muted-foreground">
                 Pacote Mensal Total
               </div>
-              <div className="mt-1 text-xl font-bold">
+              <div className="mt-1 text-xl font-semibold tabular-nums">
                 {formatMoney(remunerationAndOwnership.totalCompensationBrl)}
               </div>
             </div>
@@ -1193,72 +1196,72 @@ export function ExpensesView({
         </CardContent>
       </Card>
 
-      {/* 4 Unified KPIs */}
-      <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      {/* 4 Unified KPIs (2x2 on mobile, 4 cols on xl) */}
+      <section className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
         <Card>
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardDescription>Receitas (no filtro)</CardDescription>
-            <ArrowUpRight className="h-4 w-4 text-emerald-600" />
+          <CardHeader className="flex flex-row items-center justify-between px-3.5 pb-1.5 sm:px-5">
+            <CardDescription className="text-xs">Receitas</CardDescription>
+            <ArrowUpRight className="h-4 w-4 shrink-0 text-emerald-500" />
           </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold text-emerald-600">
+          <CardContent className="px-3.5 sm:px-5">
+            <div className="text-lg font-semibold tabular-nums text-emerald-500 sm:text-2xl">
               {formatMoney(summary.incomeBrl)}
             </div>
-            <p className="mt-1 text-xs text-muted-foreground">
-              {filteredIncomes.length} entrada(s) registrada(s)
+            <p className="mt-1 text-[11px] text-muted-foreground sm:text-xs">
+              {filteredIncomes.length} entrada(s)
             </p>
           </CardContent>
         </Card>
 
         <Card>
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardDescription>Despesas (no filtro)</CardDescription>
-            <ArrowDownRight className="h-4 w-4 text-rose-600" />
+          <CardHeader className="flex flex-row items-center justify-between px-3.5 pb-1.5 sm:px-5">
+            <CardDescription className="text-xs">Despesas</CardDescription>
+            <ArrowDownRight className="h-4 w-4 shrink-0 text-rose-500" />
           </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold text-rose-600">
+          <CardContent className="px-3.5 sm:px-5">
+            <div className="text-lg font-semibold tabular-nums text-rose-500 sm:text-2xl">
               {formatMoney(summary.totalExpenseBrl)}
             </div>
-            <p className="mt-1 text-xs text-muted-foreground">
+            <p className="mt-1 text-[11px] text-muted-foreground sm:text-xs">
               {formatPercent(summary.fixedPct)} fixos •{" "}
-              {formatPercent(summary.variablePct)} variáveis
+              {formatPercent(summary.variablePct)} var.
             </p>
           </CardContent>
         </Card>
 
         <Card>
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardDescription>Saldo Líquido</CardDescription>
-            <PiggyBank className="h-4 w-4 text-blue-600" />
+          <CardHeader className="flex flex-row items-center justify-between px-3.5 pb-1.5 sm:px-5">
+            <CardDescription className="text-xs">Saldo Líquido</CardDescription>
+            <PiggyBank className="h-4 w-4 shrink-0 text-gold" />
           </CardHeader>
-          <CardContent>
+          <CardContent className="px-3.5 sm:px-5">
             <div
               className={cn(
-                "text-2xl font-bold",
+                "text-lg font-semibold tabular-nums sm:text-2xl",
                 summary.netBalanceBrl >= 0
-                  ? "text-emerald-600"
-                  : "text-rose-600",
+                  ? "text-emerald-500"
+                  : "text-rose-500",
               )}
             >
               {formatMoney(summary.netBalanceBrl)}
             </div>
-            <p className="mt-1 text-xs text-muted-foreground">
-              Taxa de poupança: {formatPercent(summary.savingsRatePct)}
+            <p className="mt-1 text-[11px] text-muted-foreground sm:text-xs">
+              Poupança: {formatPercent(summary.savingsRatePct)}
             </p>
           </CardContent>
         </Card>
 
         <Card>
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardDescription>Faturas Abertas</CardDescription>
-            <CreditCard className="h-4 w-4 text-violet-600" />
+          <CardHeader className="flex flex-row items-center justify-between px-3.5 pb-1.5 sm:px-5">
+            <CardDescription className="text-xs">Faturas Abertas</CardDescription>
+            <CreditCard className="h-4 w-4 shrink-0 text-sky-400" />
           </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">
+          <CardContent className="px-3.5 sm:px-5">
+            <div className="text-lg font-semibold tabular-nums sm:text-2xl">
               {formatMoney(totalOpenInvoicesBrl)}
             </div>
-            <p className="mt-1 text-xs text-muted-foreground">
-              {enrichedCards.length} cartão(ões) no filtro atual
+            <p className="mt-1 text-[11px] text-muted-foreground sm:text-xs">
+              {enrichedCards.length} cartão(ões)
             </p>
           </CardContent>
         </Card>
@@ -1362,189 +1365,206 @@ export function ExpensesView({
           </CardContent>
         </Card>
 
-        <Card className="min-w-0 overflow-hidden">
-          <CardHeader>
-            <CardTitle className="text-base">
-              Gastos Fixos vs. Variáveis
-            </CardTitle>
-            <CardDescription>
-              Proporção das despesas filtradas em {currency}.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="px-2 sm:px-6">
-            <div className="h-64 w-full min-w-0">
-              {mounted && summary.splitData.length > 0 ? (
-                <ResponsiveContainer width="100%" height="100%">
-                  <PieChart>
-                    <Pie
-                      data={summary.splitData}
-                      dataKey="value"
-                      nameKey="name"
-                      innerRadius={52}
-                      outerRadius={84}
-                      paddingAngle={3}
-                    >
-                      <Cell fill="#3b82f6" />
-                      <Cell fill="#f59e0b" />
-                    </Pie>
-                    <Tooltip
-                      {...RECHARTS_TOOLTIP_STYLE}
-                      formatter={(value) =>
-                        formatMoney(Number(value ?? 0), currency)
-                      }
-                    />
-                    <Legend />
-                  </PieChart>
-                </ResponsiveContainer>
-              ) : (
-                <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-                  Sem despesas para exibir.
-                </div>
-              )}
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="min-w-0 overflow-hidden">
-          <CardHeader>
-            <CardTitle className="text-base">Gastos por Categoria</CardTitle>
-            <CardDescription>
-              Maiores categorias de despesa no recorte em {currency}.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="px-2 sm:px-6">
-            <div className="h-64 w-full min-w-0">
-              {mounted && summary.categoryData.length > 0 ? (
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart
-                    data={summary.categoryData}
-                    layout="vertical"
-                    margin={{ left: 0, right: 12 }}
-                  >
-                    <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-                    <XAxis
-                      type="number"
-                      tick={{ fontSize: 10 }}
-                      tickFormatter={(v) =>
-                        Number(v) >= 1000
-                          ? `${(Number(v) / 1000).toFixed(1)}k`
-                          : String(v)
-                      }
-                    />
-                    <YAxis
-                      type="category"
-                      dataKey="name"
-                      width={86}
-                      tick={{ fontSize: 10 }}
-                    />
-                    <Tooltip
-                      {...RECHARTS_TOOLTIP_STYLE}
-                      formatter={(value) =>
-                        formatMoney(Number(value ?? 0), currency)
-                      }
-                    />
-                    <Bar dataKey="value" name="Gasto" radius={[0, 4, 4, 0]}>
-                      {summary.categoryData.map((item, idx) => (
-                        <Cell
-                          key={item.name}
-                          fill={CATEGORY_COLORS[idx % CATEGORY_COLORS.length]}
-                        />
-                      ))}
-                    </Bar>
-                  </BarChart>
-                </ResponsiveContainer>
-              ) : (
-                <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-                  Sem despesas neste período.
-                </div>
-              )}
-            </div>
-          </CardContent>
-        </Card>
-
+        {/* Unified Switchable Breakdown Card (replaces 3 heavy stacked charts) */}
         <Card className="min-w-0 overflow-hidden lg:col-span-2">
-          <CardHeader>
-            <CardTitle className="text-base">
-              Onde Você Mais Gasta (Top Estabelecimentos)
-            </CardTitle>
-            <CardDescription>
-              Maiores despesas agrupadas por estabelecimento / descrição em{" "}
-              {currency}.
-            </CardDescription>
+          <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <CardTitle className="text-base">Raio-X dos Gastos</CardTitle>
+              <CardDescription>
+                Alterne entre categorias, fixos vs. variáveis e estabelecimentos
+                no recorte atual ({currency}).
+              </CardDescription>
+            </div>
+            <div className="inline-flex w-full rounded-lg border bg-secondary/60 p-0.5 sm:w-auto">
+              {(
+                [
+                  { key: "category", label: "Categorias" },
+                  { key: "split", label: "Fixo vs. Var." },
+                  { key: "merchants", label: "Estabelecimentos" },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.key}
+                  type="button"
+                  onClick={() => setBreakdownView(tab.key)}
+                  className={cn(
+                    "flex-1 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors duration-150 sm:flex-none",
+                    breakdownView === tab.key
+                      ? "bg-card text-gold shadow-xs"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
           </CardHeader>
-          <CardContent className="grid gap-6 px-3 sm:px-6 lg:grid-cols-2">
-            <div className="h-64 w-full min-w-0">
-              {mounted && summary.topMerchants.length > 0 ? (
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart
-                    data={summary.topMerchants}
-                    layout="vertical"
-                    margin={{ left: 0, right: 12 }}
-                  >
-                    <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-                    <XAxis
-                      type="number"
-                      tick={{ fontSize: 10 }}
-                      tickFormatter={(v) =>
-                        Number(v) >= 1000
-                          ? `${(Number(v) / 1000).toFixed(1)}k`
-                          : String(v)
-                      }
-                    />
-                    <YAxis
-                      type="category"
-                      dataKey="shortName"
-                      width={96}
-                      tick={{ fontSize: 10 }}
-                    />
-                    <Tooltip
-                      {...RECHARTS_TOOLTIP_STYLE}
-                      formatter={(value) =>
-                        formatMoney(Number(value ?? 0), currency)
-                      }
-                    />
-                    <Bar
-                      dataKey="value"
-                      name="Total gasto"
-                      fill="#f43f5e"
-                      radius={[0, 4, 4, 0]}
-                    />
-                  </BarChart>
-                </ResponsiveContainer>
-              ) : (
-                <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-                  Sem despesas neste período.
-                </div>
-              )}
-            </div>
 
-            <div className="space-y-2">
-              {summary.topMerchants.length > 0 ? (
-                summary.topMerchants.map((item) => (
-                  <div
-                    key={item.name}
-                    className="flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs"
-                  >
-                    <div className="flex min-w-0 items-center gap-2">
-                      <span className="truncate font-medium">{item.name}</span>
-                      <Badge variant="outline" className="text-[10px]">
-                        {item.category}
-                      </Badge>
-                      <span className="shrink-0 text-muted-foreground">
-                        ({item.count}x)
-                      </span>
-                    </div>
-                    <span className="shrink-0 font-semibold text-rose-600">
-                      {formatMoney(item.valueBrl)}
-                    </span>
+          <CardContent className="px-3 sm:px-6">
+            {breakdownView === "category" ? (
+              <div className="h-64 w-full min-w-0">
+                {mounted && summary.categoryData.length > 0 ? (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart
+                      data={summary.categoryData}
+                      layout="vertical"
+                      margin={{ left: 0, right: 12 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" opacity={0.08} />
+                      <XAxis
+                        type="number"
+                        tick={{ fontSize: 10 }}
+                        axisLine={false}
+                        tickLine={false}
+                        tickFormatter={(v) =>
+                          Number(v) >= 1000
+                            ? `${(Number(v) / 1000).toFixed(1)}k`
+                            : String(v)
+                        }
+                      />
+                      <YAxis
+                        type="category"
+                        dataKey="name"
+                        width={92}
+                        tick={{ fontSize: 10 }}
+                        axisLine={false}
+                        tickLine={false}
+                      />
+                      <Tooltip
+                        {...RECHARTS_TOOLTIP_STYLE}
+                        formatter={(value) =>
+                          formatMoney(Number(value ?? 0), currency)
+                        }
+                      />
+                      <Bar dataKey="value" name="Gasto" radius={[0, 4, 4, 0]}>
+                        {summary.categoryData.map((item, idx) => (
+                          <Cell
+                            key={item.name}
+                            fill={CATEGORY_COLORS[idx % CATEGORY_COLORS.length]}
+                          />
+                        ))}
+                      </Bar>
+                    </BarChart>
+                  </ResponsiveContainer>
+                ) : (
+                  <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
+                    Sem despesas neste período.
                   </div>
-                ))
-              ) : (
-                <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-                  Nenhum estabelecimento registrado.
+                )}
+              </div>
+            ) : breakdownView === "split" ? (
+              <div className="h-64 w-full min-w-0">
+                {mounted && summary.splitData.length > 0 ? (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <PieChart>
+                      <Pie
+                        data={summary.splitData}
+                        dataKey="value"
+                        nameKey="name"
+                        innerRadius={54}
+                        outerRadius={86}
+                        paddingAngle={3}
+                      >
+                        <Cell fill="#D6B265" />
+                        <Cell fill="#38bdf8" />
+                      </Pie>
+                      <Tooltip
+                        {...RECHARTS_TOOLTIP_STYLE}
+                        formatter={(value) =>
+                          formatMoney(Number(value ?? 0), currency)
+                        }
+                      />
+                      <Legend />
+                    </PieChart>
+                  </ResponsiveContainer>
+                ) : (
+                  <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
+                    Sem despesas para exibir.
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="grid gap-6 lg:grid-cols-2">
+                <div className="h-64 w-full min-w-0">
+                  {mounted && summary.topMerchants.length > 0 ? (
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart
+                        data={summary.topMerchants}
+                        layout="vertical"
+                        margin={{ left: 0, right: 12 }}
+                      >
+                        <CartesianGrid strokeDasharray="3 3" opacity={0.08} />
+                        <XAxis
+                          type="number"
+                          tick={{ fontSize: 10 }}
+                          axisLine={false}
+                          tickLine={false}
+                          tickFormatter={(v) =>
+                            Number(v) >= 1000
+                              ? `${(Number(v) / 1000).toFixed(1)}k`
+                              : String(v)
+                          }
+                        />
+                        <YAxis
+                          type="category"
+                          dataKey="shortName"
+                          width={96}
+                          tick={{ fontSize: 10 }}
+                          axisLine={false}
+                          tickLine={false}
+                        />
+                        <Tooltip
+                          {...RECHARTS_TOOLTIP_STYLE}
+                          formatter={(value) =>
+                            formatMoney(Number(value ?? 0), currency)
+                          }
+                        />
+                        <Bar
+                          dataKey="value"
+                          name="Total gasto"
+                          fill="#fb7185"
+                          radius={[0, 4, 4, 0]}
+                        />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  ) : (
+                    <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
+                      Sem despesas neste período.
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
+
+                <div className="space-y-2">
+                  {summary.topMerchants.length > 0 ? (
+                    summary.topMerchants.map((item) => (
+                      <div
+                        key={item.name}
+                        className="flex items-center justify-between gap-2 rounded-lg border bg-secondary/25 px-3 py-2 text-xs"
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="truncate font-medium">
+                            {item.name}
+                          </span>
+                          <Badge variant="outline" className="text-[10px]">
+                            {item.category}
+                          </Badge>
+                          <span className="shrink-0 text-muted-foreground">
+                            ({item.count}x)
+                          </span>
+                        </div>
+                        <span className="shrink-0 font-semibold tabular-nums text-rose-500">
+                          {formatMoney(item.valueBrl)}
+                        </span>
+                      </div>
+                    ))
+                  ) : (
+                    <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
+                      Nenhum estabelecimento registrado.
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
           </CardContent>
         </Card>
       </section>

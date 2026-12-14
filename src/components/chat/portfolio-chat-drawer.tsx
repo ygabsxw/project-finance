@@ -29,8 +29,27 @@ const TOOL_LABELS: Record<string, string> = {
   getMacroAndCryptoIndicators: "Macro & Cripto",
 };
 
-export function PortfolioChatDrawer() {
-  const [open, setOpen] = useState(false);
+interface PortfolioChatDrawerProps {
+  open?: boolean;
+  onOpenChange?: (next: boolean) => void;
+  hideFloatingButton?: boolean;
+}
+
+export function PortfolioChatDrawer({
+  open: controlledOpen,
+  onOpenChange,
+  hideFloatingButton = false,
+}: PortfolioChatDrawerProps = {}) {
+  const [internalOpen, setInternalOpen] = useState(false);
+  const open = controlledOpen ?? internalOpen;
+  const setOpen = (next: boolean | ((prev: boolean) => boolean)) => {
+    const resolved = typeof next === "function" ? next(open) : next;
+    if (onOpenChange) {
+      onOpenChange(resolved);
+    } else {
+      setInternalOpen(resolved);
+    }
+  };
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputValue, setInputValue] = useState("");
   const [isLoading, setIsLoading] = useState(false);
@@ -131,17 +150,19 @@ export function PortfolioChatDrawer() {
       {open ? (
         <section
           role="dialog"
-          aria-label="Chat com a Carteira"
-          className="fixed inset-0 z-50 flex h-[100dvh] w-full flex-col overflow-hidden bg-background pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] lg:inset-auto lg:bottom-20 lg:right-6 lg:z-40 lg:h-[min(70vh,540px)] lg:w-[calc(100vw-2rem)] lg:max-w-md lg:rounded-2xl lg:border lg:pt-0 lg:pb-0 lg:shadow-2xl"
+          aria-label="Vault AI — Chat com a Carteira"
+          className="fixed inset-0 z-50 flex h-[100dvh] w-full flex-col overflow-hidden bg-background pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] lg:inset-y-0 lg:right-0 lg:left-auto lg:z-40 lg:h-screen lg:w-full lg:max-w-md lg:border-l lg:pt-0 lg:pb-0 lg:shadow-2xl"
         >
-          <div className="flex items-center justify-between border-b bg-emerald-600 px-4 py-3 text-white">
+          <div className="flex items-center justify-between border-b bg-card px-4 py-3.5">
             <div className="flex items-center gap-2.5">
-              <div className="flex h-8 w-8 items-center justify-center rounded-full bg-white/15">
+              <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-gold/30 bg-gold/10 text-gold">
                 <Sparkles className="h-4 w-4" />
               </div>
               <div>
-                <h2 className="text-sm font-semibold">Chat com a Carteira</h2>
-                <p className="text-[11px] text-emerald-50/90">
+                <h2 className="text-sm font-semibold tracking-tight">
+                  Vault AI
+                </h2>
+                <p className="text-[11px] text-muted-foreground">
                   Consultor financeiro com dados reais via SQL
                 </p>
               </div>
@@ -153,7 +174,7 @@ export function PortfolioChatDrawer() {
                   type="button"
                   variant="ghost"
                   size="icon"
-                  className="h-8 w-8 text-white hover:bg-white/15 hover:text-white"
+                  className="h-8 w-8 text-muted-foreground hover:text-foreground"
                   onClick={handleReset}
                   title="Nova conversa"
                   aria-label="Reiniciar conversa"
@@ -165,9 +186,9 @@ export function PortfolioChatDrawer() {
                 type="button"
                 variant="ghost"
                 size="icon"
-                className="h-8 w-8 text-white hover:bg-white/15 hover:text-white"
+                className="h-8 w-8 text-muted-foreground hover:text-foreground"
                 onClick={() => setOpen(false)}
-                aria-label="Fechar Chat IA"
+                aria-label="Fechar Vault AI"
               >
                 <X className="h-4 w-4" />
               </Button>
@@ -287,16 +308,18 @@ export function PortfolioChatDrawer() {
         </section>
       ) : null}
 
-      {/* Floating Launcher Button */}
-      <button
-        type="button"
-        onClick={() => setOpen((prev) => !prev)}
-        aria-label={open ? "Fechar Chat IA" : "Abrir Chat IA"}
-        title={open ? "Fechar Chat IA" : "Chat com a Carteira"}
-        className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] right-3.5 z-40 flex h-11 w-11 items-center justify-center rounded-full bg-emerald-600 text-white shadow-lg transition-all hover:scale-105 hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 active:scale-95 lg:bottom-6 lg:right-6 lg:h-12 lg:w-12"
-      >
-        {open ? <X className="h-5 w-5" /> : <Sparkles className="h-5 w-5" />}
-      </button>
+      {/* Floating Launcher Button (only when not controlled by header) */}
+      {!hideFloatingButton ? (
+        <button
+          type="button"
+          onClick={() => setOpen((prev) => !prev)}
+          aria-label={open ? "Fechar Vault AI" : "Abrir Vault AI"}
+          title={open ? "Fechar Vault AI" : "Vault AI"}
+          className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] right-3.5 z-40 flex h-11 w-11 items-center justify-center rounded-full border border-gold/40 bg-card text-gold shadow-lg transition-all duration-150 hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold active:scale-95 lg:bottom-6 lg:right-6 lg:h-12 lg:w-12"
+        >
+          {open ? <X className="h-5 w-5" /> : <Sparkles className="h-5 w-5" />}
+        </button>
+      ) : null}
     </>
   );
 }

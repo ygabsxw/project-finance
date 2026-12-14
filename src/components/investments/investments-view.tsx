@@ -3,6 +3,7 @@
 import { AssetClass } from "@prisma/client";
 import {
   Check,
+  ChevronRight,
   Coins,
   Loader2,
   Pencil,
@@ -11,6 +12,7 @@ import {
   Search,
   Sparkles,
   Trash2,
+  X,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState, useTransition } from "react";
@@ -89,6 +91,14 @@ export interface AssetRow {
   isLiquid: boolean;
 }
 
+type EnrichedAssetRow = AssetRow & {
+  totalNative: number;
+  totalBrl: number;
+  profitBrl: number;
+  profitPct: number;
+  weightPct: number;
+};
+
 export interface AllocationTargetRow {
   assetClass: AssetClass;
   targetPercentage: number;
@@ -141,6 +151,9 @@ export function InvestmentsView({
     useState<AllocationSuggestionResult | null>(null);
   const [aiSuggestPending, startAiSuggestTransition] = useTransition();
   const [aiSuggestError, setAiSuggestError] = useState<string | null>(null);
+
+  // Asset detail drawer state (Bottom Sheet mobile / Side Sheet desktop)
+  const [detailAsset, setDetailAsset] = useState<EnrichedAssetRow | null>(null);
 
   // Asset dialog state
   const [assetDialogOpen, setAssetDialogOpen] = useState(false);
@@ -451,90 +464,59 @@ export function InvestmentsView({
     return (
       <Card>
         <CardContent className="p-0">
-          {/* Mobile Native Cards */}
-          <div className="divide-y md:hidden">
+          {/* Mobile Minimalist List (Kubera/Finary style — tap row for Bottom Sheet) */}
+          <div className="divide-y divide-border/60 md:hidden">
             {rows.length > 0 ? (
               rows.map((asset) => {
                 const isPositive = asset.profitBrl >= 0;
                 return (
-                  <div key={`m-${asset.id}`} className="space-y-2 p-3.5">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0 space-y-0.5">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-semibold text-sm">
-                            {asset.symbol}
-                          </span>
-                          <Badge variant="secondary" className="text-[10px]">
-                            {ASSET_CLASS_LABELS[asset.assetClass]}
-                          </Badge>
-                          {asset.isLiquid ? (
-                            <Badge variant="outline" className="text-[10px]">
-                              Liquidez
-                            </Badge>
-                          ) : null}
-                        </div>
-                        <p className="truncate text-xs text-muted-foreground">
-                          {asset.name}
-                        </p>
+                  <button
+                    key={`m-${asset.id}`}
+                    type="button"
+                    onClick={() => setDetailAsset(asset)}
+                    className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition-colors duration-150 hover:bg-secondary/40 active:bg-secondary/60"
+                  >
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate text-sm font-semibold tracking-tight">
+                          {asset.symbol}
+                        </span>
+                        <Badge
+                          variant="secondary"
+                          className="shrink-0 text-[10px] font-normal"
+                        >
+                          {ASSET_CLASS_LABELS[asset.assetClass]}
+                        </Badge>
+                        {asset.isLiquid ? (
+                          <span
+                            className="h-1.5 w-1.5 shrink-0 rounded-full bg-gold"
+                            title="Liquidez diária"
+                          />
+                        ) : null}
                       </div>
+                      <p className="truncate text-xs text-muted-foreground">
+                        {asset.name} • {asset.institution}
+                      </p>
+                    </div>
 
-                      <div className="shrink-0 text-right">
-                        <div className="text-sm font-semibold">
+                    <div className="flex shrink-0 items-center gap-2">
+                      <div className="text-right">
+                        <div className="text-sm font-semibold tabular-nums">
                           {formatMoney(asset.totalBrl, "BRL")}
                         </div>
                         <div
                           className={cn(
-                            "text-[11px] font-medium",
-                            isPositive ? "text-emerald-600" : "text-rose-600",
+                            "text-[11px] font-medium tabular-nums",
+                            isPositive ? "text-emerald-500" : "text-rose-500",
                           )}
                         >
                           {isPositive ? "+" : ""}
-                          {formatMoney(asset.profitBrl, "BRL")} (
-                          {isPositive ? "+" : ""}
-                          {formatPercent(asset.profitPct)})
+                          {formatPercent(asset.profitPct)}
                         </div>
                       </div>
+                      <ChevronRight className="h-4 w-4 text-muted-foreground/50" />
                     </div>
-
-                    <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                        <span>{asset.institution}</span>
-                        <span>•</span>
-                        <span>
-                          Qtd.:{" "}
-                          {asset.quantity.toLocaleString("pt-BR", {
-                            maximumFractionDigits: 4,
-                          })}
-                        </span>
-                        <span>•</span>
-                        <span>{formatPercent(asset.weightPct)}</span>
-                      </div>
-
-                      <div className="flex shrink-0 items-center gap-1">
-                        <Button
-                          type="button"
-                          size="icon"
-                          variant="ghost"
-                          className="h-7 w-7"
-                          onClick={() => openEditAssetModal(asset)}
-                          aria-label="Editar ativo"
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                        </Button>
-                        <Button
-                          type="button"
-                          size="icon"
-                          variant="ghost"
-                          className="h-7 w-7"
-                          disabled={isPending}
-                          onClick={() => handleDeleteAsset(asset.id)}
-                          aria-label="Excluir ativo"
-                        >
-                          <Trash2 className="h-3.5 w-3.5 text-destructive" />
-                        </Button>
-                      </div>
-                    </div>
-                  </div>
+                  </button>
                 );
               })
             ) : (
@@ -569,7 +551,11 @@ export function InvestmentsView({
                   rows.map((asset) => {
                     const isPositive = asset.profitBrl >= 0;
                     return (
-                      <TableRow key={asset.id}>
+                      <TableRow
+                        key={asset.id}
+                        onClick={() => setDetailAsset(asset)}
+                        className="cursor-pointer transition-colors duration-150 hover:bg-secondary/40"
+                      >
                         <TableCell className="max-w-[165px] px-2.5 sm:max-w-[205px]">
                           <div
                             className="truncate font-medium"
@@ -584,7 +570,7 @@ export function InvestmentsView({
                             {asset.isLiquid ? (
                               <Badge
                                 variant="outline"
-                                className="shrink-0 text-[10px]"
+                                className="shrink-0 border-gold/40 text-[10px] text-gold"
                               >
                                 Liquidez
                               </Badge>
@@ -599,24 +585,24 @@ export function InvestmentsView({
                         <TableCell className="hidden px-2.5 text-sm lg:table-cell">
                           {asset.institution}
                         </TableCell>
-                        <TableCell className="px-2.5 text-right font-mono text-xs">
+                        <TableCell className="px-2.5 text-right font-mono text-xs tabular-nums">
                           {asset.quantity.toLocaleString("pt-BR", {
                             maximumFractionDigits: 6,
                           })}
                         </TableCell>
-                        <TableCell className="hidden px-2.5 text-right text-sm md:table-cell">
+                        <TableCell className="hidden px-2.5 text-right text-sm tabular-nums md:table-cell">
                           {formatMoney(asset.averagePrice, asset.currency)}
                         </TableCell>
-                        <TableCell className="px-2.5 text-right text-sm">
+                        <TableCell className="px-2.5 text-right text-sm tabular-nums">
                           {formatMoney(asset.currentPrice, asset.currency)}
                         </TableCell>
-                        <TableCell className="px-2.5 text-right font-semibold">
+                        <TableCell className="px-2.5 text-right font-semibold tabular-nums">
                           {formatMoney(asset.totalBrl, "BRL")}
                         </TableCell>
                         <TableCell
                           className={cn(
-                            "px-2.5 text-right text-sm font-medium",
-                            isPositive ? "text-emerald-600" : "text-rose-600",
+                            "px-2.5 text-right text-sm font-medium tabular-nums",
+                            isPositive ? "text-emerald-500" : "text-rose-500",
                           )}
                         >
                           <div>
@@ -628,10 +614,13 @@ export function InvestmentsView({
                             {formatPercent(asset.profitPct)}
                           </div>
                         </TableCell>
-                        <TableCell className="px-2.5 text-right text-sm">
+                        <TableCell className="px-2.5 text-right text-sm tabular-nums">
                           {formatPercent(asset.weightPct)}
                         </TableCell>
-                        <TableCell className="px-2.5 text-right">
+                        <TableCell
+                          className="px-2.5 text-right"
+                          onClick={(e) => e.stopPropagation()}
+                        >
                           <div className="flex justify-end gap-1">
                             <Button
                               type="button"
@@ -679,11 +668,9 @@ export function InvestmentsView({
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">
-            Investimentos & Mercado Cripto
-          </h1>
-          <p className="text-sm text-muted-foreground">
-            Total investido: {formatMoney(enrichedAssets.totalInvestedBrl)} •
+          <h1 className="text-2xl font-semibold tracking-tight">Carteira</h1>
+          <p className="text-sm text-muted-foreground tabular-nums">
+            Investido: {formatMoney(enrichedAssets.totalInvestedBrl)} •
             Patrimônio com caixa: {formatMoney(enrichedAssets.totalPortfolioBrl)}
           </p>
         </div>
@@ -725,7 +712,7 @@ export function InvestmentsView({
             <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
               <div>
                 <CardTitle className="flex items-center gap-2 text-base">
-                  <Coins className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                  <Coins className="h-4 w-4 text-gold" />
                   Simulador de Aporte Mensal (&ldquo;Onde investir hoje&rdquo;)
                 </CardTitle>
                 <CardDescription>
@@ -743,6 +730,7 @@ export function InvestmentsView({
                   step={100}
                   value={contributionInput}
                   onChange={(e) => setContributionInput(e.target.value)}
+                  className="text-base tabular-nums sm:text-sm"
                 />
               </div>
             </CardHeader>
@@ -762,10 +750,10 @@ export function InvestmentsView({
                     <div
                       key={row.assetClass}
                       className={cn(
-                        "flex flex-col justify-between gap-2 rounded-lg border p-3.5",
+                        "flex flex-col justify-between gap-2 rounded-lg border p-3.5 transition-colors duration-150",
                         hasContribution
-                          ? "border-emerald-500/40 bg-emerald-500/5"
-                          : "bg-card opacity-85",
+                          ? "border-gold/35 bg-gold/5"
+                          : "bg-card opacity-80",
                       )}
                     >
                       <div className="flex items-center justify-between gap-2">
@@ -774,7 +762,7 @@ export function InvestmentsView({
                         </span>
                         <Badge
                           variant={hasContribution ? "default" : "outline"}
-                          className="text-[10px]"
+                          className="text-[10px] tabular-nums"
                         >
                           {hasContribution
                             ? `${row.shareOfContributionPct.toFixed(0)}% do aporte`
@@ -782,11 +770,11 @@ export function InvestmentsView({
                         </Badge>
                       </div>
 
-                      <div className="text-lg font-bold text-emerald-600 dark:text-emerald-400">
+                      <div className="text-lg font-bold tabular-nums text-foreground">
                         {formatMoney(row.suggestedBrl, "BRL")}
                       </div>
 
-                      <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                      <div className="flex items-center justify-between text-[11px] text-muted-foreground tabular-nums">
                         <span>
                           Atual: {row.currentPct.toFixed(1)}% → Pós:{" "}
                           {row.projectedPct.toFixed(1)}%
@@ -808,11 +796,11 @@ export function InvestmentsView({
           />
 
           {/* AI Allocation Advisor Card */}
-          <Card className="border-emerald-500/30 bg-emerald-500/5">
+          <Card className="border-gold/30 bg-gold/5">
             <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
               <div>
                 <CardTitle className="flex items-center gap-2 text-base">
-                  <Sparkles className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                  <Sparkles className="h-4 w-4 text-gold" />
                   Sugestão de Alocação por IA & Macro
                 </CardTitle>
                 <CardDescription>
@@ -867,7 +855,7 @@ export function InvestmentsView({
                   {aiSuggestPending ? (
                     <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
                   ) : (
-                    <Sparkles className="mr-1.5 h-4 w-4 text-emerald-600" />
+                    <Sparkles className="mr-1.5 h-4 w-4 text-gold" />
                   )}
                   {aiSuggestPending ? "Calculando..." : "Sugerir Metas com IA"}
                 </Button>
@@ -1254,6 +1242,163 @@ export function InvestmentsView({
           </form>
         </DialogContent>
       </Dialog>
+
+      {/* Asset Detail Drawer — Bottom Sheet (Mobile) / Side Sheet (Desktop) */}
+      {detailAsset ? (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-end bg-black/60 backdrop-blur-[2px] lg:items-stretch"
+          onClick={() => setDetailAsset(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Detalhes do ativo ${detailAsset.symbol}`}
+        >
+          <div
+            className="flex max-h-[88dvh] w-full flex-col overflow-y-auto rounded-t-2xl border-t border-border bg-card p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl lg:max-h-none lg:max-w-md lg:rounded-none lg:border-l lg:border-t-0 lg:p-6"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Mobile Drag Handle */}
+            <div className="mx-auto mb-4 h-1 w-10 rounded-full bg-border lg:hidden" />
+
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0 space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-xl font-semibold tracking-tight">
+                    {detailAsset.symbol}
+                  </h2>
+                  <Badge variant="secondary" className="text-[11px]">
+                    {ASSET_CLASS_LABELS[detailAsset.assetClass]}
+                  </Badge>
+                  {detailAsset.isLiquid ? (
+                    <Badge
+                      variant="outline"
+                      className="border-gold/40 text-[10px] text-gold"
+                    >
+                      Liquidez Diária
+                    </Badge>
+                  ) : null}
+                </div>
+                <p className="text-sm text-muted-foreground">
+                  {detailAsset.name}
+                </p>
+              </div>
+              <Button
+                type="button"
+                size="icon"
+                variant="ghost"
+                onClick={() => setDetailAsset(null)}
+                aria-label="Fechar detalhes"
+              >
+                <X className="h-4 w-4" />
+              </Button>
+            </div>
+
+            {/* Prominent Valuation */}
+            <div className="mt-5 rounded-xl border border-border/80 bg-secondary/40 p-4">
+              <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                Posição Atual
+              </p>
+              <div className="mt-1 text-2xl font-semibold tracking-tight tabular-nums">
+                {formatMoney(detailAsset.totalBrl, "BRL")}
+              </div>
+              <div
+                className={cn(
+                  "mt-1 text-xs font-medium tabular-nums",
+                  detailAsset.profitBrl >= 0
+                    ? "text-emerald-500"
+                    : "text-rose-500",
+                )}
+              >
+                {detailAsset.profitBrl >= 0 ? "+" : ""}
+                {formatMoney(detailAsset.profitBrl, "BRL")} (
+                {detailAsset.profitBrl >= 0 ? "+" : ""}
+                {formatPercent(detailAsset.profitPct)}) de resultado
+              </div>
+            </div>
+
+            {/* Metadata Grid */}
+            <div className="mt-4 grid grid-cols-2 gap-3 text-sm">
+              <div className="rounded-lg border border-border/60 p-3">
+                <div className="text-[11px] text-muted-foreground">
+                  Instituição
+                </div>
+                <div className="mt-0.5 truncate font-medium">
+                  {detailAsset.institution}
+                </div>
+              </div>
+              <div className="rounded-lg border border-border/60 p-3">
+                <div className="text-[11px] text-muted-foreground">
+                  Peso na Carteira
+                </div>
+                <div className="mt-0.5 font-medium tabular-nums">
+                  {formatPercent(detailAsset.weightPct)}
+                </div>
+              </div>
+              <div className="rounded-lg border border-border/60 p-3">
+                <div className="text-[11px] text-muted-foreground">
+                  Quantidade
+                </div>
+                <div className="mt-0.5 font-mono text-xs font-medium tabular-nums">
+                  {detailAsset.quantity.toLocaleString("pt-BR", {
+                    maximumFractionDigits: 6,
+                  })}
+                </div>
+              </div>
+              <div className="rounded-lg border border-border/60 p-3">
+                <div className="text-[11px] text-muted-foreground">
+                  Moeda Base
+                </div>
+                <div className="mt-0.5 font-medium">{detailAsset.currency}</div>
+              </div>
+              <div className="rounded-lg border border-border/60 p-3">
+                <div className="text-[11px] text-muted-foreground">
+                  Preço Médio
+                </div>
+                <div className="mt-0.5 font-medium tabular-nums">
+                  {formatMoney(detailAsset.averagePrice, detailAsset.currency)}
+                </div>
+              </div>
+              <div className="rounded-lg border border-border/60 p-3">
+                <div className="text-[11px] text-muted-foreground">
+                  Preço Atual
+                </div>
+                <div className="mt-0.5 font-medium tabular-nums">
+                  {formatMoney(detailAsset.currentPrice, detailAsset.currency)}
+                </div>
+              </div>
+            </div>
+
+            {/* Actions */}
+            <div className="mt-6 flex flex-col gap-2 sm:flex-row">
+              <Button
+                type="button"
+                className="flex-1"
+                onClick={() => {
+                  const target = detailAsset;
+                  setDetailAsset(null);
+                  openEditAssetModal(target);
+                }}
+              >
+                <Pencil className="mr-2 h-4 w-4" />
+                Editar Ativo
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                disabled={isPending}
+                onClick={() => {
+                  const targetId = detailAsset.id;
+                  setDetailAsset(null);
+                  handleDeleteAsset(targetId);
+                }}
+              >
+                <Trash2 className="mr-2 h-4 w-4" />
+                Excluir
+              </Button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

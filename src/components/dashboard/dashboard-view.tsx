@@ -12,7 +12,6 @@ import {
   Pencil,
   PiggyBank,
   Plus,
-  TrendingUp,
   Wallet,
 } from "lucide-react";
 import {
@@ -151,6 +150,9 @@ export function DashboardView({
   const router = useRouter();
   const { currency, convertFromBrl, formatMoney } = useCurrency();
   const [mounted, setMounted] = useState(false);
+  const [evolutionRange, setEvolutionRange] = useState<"7D" | "30D" | "90D">(
+    "90D",
+  );
   const [isPending, startTransition] = useTransition();
 
   // Manual account balance modal state
@@ -222,6 +224,25 @@ export function DashboardView({
       })),
     [snapshots, currency],
   );
+
+  const filteredEvolutionData = useMemo(() => {
+    const limit = evolutionRange === "7D" ? 7 : evolutionRange === "30D" ? 30 : 90;
+    return evolutionData.slice(-limit);
+  }, [evolutionData, evolutionRange]);
+
+  const evolutionDelta = useMemo(() => {
+    if (filteredEvolutionData.length < 2) return null;
+    const first = filteredEvolutionData[0];
+    const last = filteredEvolutionData[filteredEvolutionData.length - 1];
+    const diff = last.value - first.value;
+    const pct = first.value > 0 ? (diff / first.value) * 100 : 0;
+    return {
+      diff,
+      pct,
+      isUp: diff >= 0,
+      firstLabel: first.label,
+    };
+  }, [filteredEvolutionData]);
 
   const cashflowData = useMemo(
     () =>
@@ -327,123 +348,203 @@ export function DashboardView({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col gap-1">
-        <h1 className="text-2xl font-semibold tracking-tight">
-          Visão Geral do Patrimônio
-        </h1>
-        <p className="text-sm text-muted-foreground">
-          Saldos consolidados, fluxo mensal real e recomendações práticas em{" "}
-          {currency}.
-        </p>
-      </div>
-
-      {/* KPI Cards */}
-      <section className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-3">
-        <Link href="/investimentos" className="group col-span-2 block sm:col-span-1">
-          <Card className="h-full transition-all group-hover:border-primary/60 group-hover:shadow-sm">
-            <CardHeader className="flex flex-row items-center justify-between px-4 pb-2 sm:px-6">
-              <CardDescription>Patrimônio Total Consolidado</CardDescription>
-              <TrendingUp className="h-4 w-4 text-emerald-600" />
-            </CardHeader>
-            <CardContent className="px-4 sm:px-6">
-              <div className="text-2xl font-bold">
-                {formatMoney(kpis.totalNetWorthBrl)}
+      {/* Executive Hero Net Worth & Evolution Card */}
+      <Card className="min-w-0 overflow-hidden border-border bg-card">
+        <CardContent className="space-y-5 p-4 sm:p-6">
+          <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground">
+                Patrimônio Consolidado ({currency})
               </div>
-              <p className="mt-1 text-xs text-muted-foreground">
-                Contas correntes + investimentos • Ver carteira →
-              </p>
-            </CardContent>
-          </Card>
-        </Link>
-
-        <Link href="/transacoes" className="block group">
-          <Card className="h-full transition-all group-hover:border-primary/60 group-hover:shadow-sm">
-            <CardHeader className="flex flex-row items-center justify-between px-3.5 pb-2 sm:px-6">
-              <CardDescription className="text-xs sm:text-sm">
-                Conta Corrente
-              </CardDescription>
-              <Wallet className="h-4 w-4 shrink-0 text-blue-600" />
-            </CardHeader>
-            <CardContent className="px-3.5 sm:px-6">
-              <div className="text-lg font-bold sm:text-2xl">
-                {formatMoney(kpis.checkingBalanceBrl)}
+              <div className="flex flex-wrap items-baseline gap-3">
+                <h1 className="text-3xl font-semibold tracking-tight tabular-nums sm:text-4xl">
+                  {formatMoney(kpis.totalNetWorthBrl)}
+                </h1>
+                {evolutionDelta ? (
+                  <span
+                    className={
+                      evolutionDelta.isUp
+                        ? "inline-flex items-center rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-xs font-medium tabular-nums text-emerald-500"
+                        : "inline-flex items-center rounded-full bg-rose-500/10 px-2.5 py-0.5 text-xs font-medium tabular-nums text-rose-500"
+                    }
+                  >
+                    {evolutionDelta.isUp ? "+" : ""}
+                    {formatMoney(evolutionDelta.diff, currency)} (
+                    {evolutionDelta.isUp ? "+" : ""}
+                    {evolutionDelta.pct.toFixed(2)}%)
+                  </span>
+                ) : null}
               </div>
-              <p className="mt-1 text-[11px] text-muted-foreground sm:text-xs">
-                Disponível • Ver extrato →
+              <p className="text-xs text-muted-foreground">
+                {evolutionDelta
+                  ? `Evolução desde ${evolutionDelta.firstLabel}`
+                  : "Contas correntes + carteira consolidada"}
               </p>
-            </CardContent>
-          </Card>
-        </Link>
+            </div>
 
-        <Link href="/investimentos" className="block group">
-          <Card className="h-full transition-all group-hover:border-primary/60 group-hover:shadow-sm">
-            <CardHeader className="flex flex-row items-center justify-between px-3.5 pb-2 sm:px-6">
-              <CardDescription className="text-xs sm:text-sm">
-                Total Investido
-              </CardDescription>
-              <Landmark className="h-4 w-4 shrink-0 text-violet-600" />
-            </CardHeader>
-            <CardContent className="px-3.5 sm:px-6">
-              <div className="text-lg font-bold sm:text-2xl">
-                {formatMoney(kpis.investedTotalBrl)}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex rounded-lg border bg-secondary/60 p-0.5">
+                {(["7D", "30D", "90D"] as const).map((range) => (
+                  <button
+                    key={range}
+                    type="button"
+                    onClick={() => setEvolutionRange(range)}
+                    className={
+                      evolutionRange === range
+                        ? "rounded-md bg-card px-2.5 py-1 text-xs font-medium text-gold shadow-xs transition-colors duration-150"
+                        : "rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors duration-150 hover:text-foreground"
+                    }
+                  >
+                    {range}
+                  </button>
+                ))}
               </div>
-              <p className="mt-1 text-[11px] text-muted-foreground sm:text-xs">
-                Ver ativos e metas →
-              </p>
-            </CardContent>
-          </Card>
-        </Link>
+            </div>
+          </div>
 
+          <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
+            <Link
+              href="/transacoes"
+              className="group flex min-w-0 items-center justify-between gap-2 rounded-xl border bg-secondary/35 px-3.5 py-2.5 transition-colors duration-150 hover:border-gold/30 hover:bg-secondary/60"
+            >
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                  <Wallet className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                  <span className="truncate">Conta Corrente</span>
+                </div>
+                <div className="mt-0.5 truncate text-sm font-semibold tabular-nums sm:text-base">
+                  {formatMoney(kpis.checkingBalanceBrl)}
+                </div>
+              </div>
+              <ArrowRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-gold" />
+            </Link>
+
+            <Link
+              href="/investimentos"
+              className="group flex min-w-0 items-center justify-between gap-2 rounded-xl border bg-secondary/35 px-3.5 py-2.5 transition-colors duration-150 hover:border-gold/30 hover:bg-secondary/60"
+            >
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                  <Landmark className="h-3.5 w-3.5 shrink-0 text-gold" />
+                  <span className="truncate">Total Investido</span>
+                </div>
+                <div className="mt-0.5 truncate text-sm font-semibold tabular-nums sm:text-base">
+                  {formatMoney(kpis.investedTotalBrl)}
+                </div>
+              </div>
+              <ArrowRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-gold" />
+            </Link>
+          </div>
+
+          <div className="h-52 w-full min-w-0 pt-1 sm:h-64">
+            {mounted && filteredEvolutionData.length > 0 ? (
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart
+                  data={filteredEvolutionData}
+                  margin={{ left: 0, right: 6, top: 6, bottom: 0 }}
+                >
+                  <defs>
+                    <linearGradient id="netWorthFill" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor="#D6B265" stopOpacity={0.28} />
+                      <stop offset="95%" stopColor="#D6B265" stopOpacity={0} />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid strokeDasharray="3 3" opacity={0.08} />
+                  <XAxis
+                    dataKey="label"
+                    tick={{ fontSize: 10 }}
+                    minTickGap={24}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <YAxis
+                    domain={["auto", "auto"]}
+                    tick={{ fontSize: 10 }}
+                    width={52}
+                    axisLine={false}
+                    tickLine={false}
+                    tickFormatter={(v) => {
+                      const num = Number(v);
+                      const prefix = currency === "USD" ? "$" : "R$";
+                      return Math.abs(num) >= 1000
+                        ? `${prefix}${(num / 1000).toFixed(1)}k`
+                        : `${prefix}${num.toFixed(0)}`;
+                    }}
+                  />
+                  <Tooltip
+                    {...RECHARTS_TOOLTIP_STYLE}
+                    formatter={(value) =>
+                      formatMoney(Number(value ?? 0), currency)
+                    }
+                  />
+                  <Area
+                    type="monotone"
+                    dataKey="value"
+                    name="Patrimônio"
+                    stroke="#D6B265"
+                    strokeWidth={2}
+                    fillOpacity={1}
+                    fill="url(#netWorthFill)"
+                  />
+                </AreaChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
+                Sem snapshots disponíveis.
+              </div>
+            )}
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Monthly Pulse (3 concise metrics) */}
+      <section className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4">
         <Link href="/gastos" className="block group">
-          <Card className="h-full transition-all group-hover:border-primary/60 group-hover:shadow-sm">
-            <CardHeader className="flex flex-row items-center justify-between px-3.5 pb-2 sm:px-6">
-              <CardDescription className="text-xs sm:text-sm">
-                Receitas do Mês
-              </CardDescription>
-              <ArrowUpRight className="h-4 w-4 shrink-0 text-emerald-600" />
+          <Card className="h-full transition-colors duration-150 group-hover:border-gold/30">
+            <CardHeader className="flex flex-row items-center justify-between px-3.5 pb-1.5 sm:px-5">
+              <CardDescription className="text-xs">Receitas do Mês</CardDescription>
+              <ArrowUpRight className="h-4 w-4 shrink-0 text-emerald-500" />
             </CardHeader>
-            <CardContent className="px-3.5 sm:px-6">
-              <div className="text-lg font-bold text-emerald-600 sm:text-2xl">
+            <CardContent className="px-3.5 sm:px-5">
+              <div className="text-lg font-semibold tabular-nums text-emerald-500 sm:text-2xl">
                 {formatMoney(kpis.monthlyIncomeBrl)}
               </div>
-              <p className="mt-1 text-[11px] text-muted-foreground sm:text-xs">
-                Fluxo &amp; Gastos →
+              <p className="mt-1 text-[11px] text-muted-foreground">
+                Ver Fluxo &amp; Orçamento →
               </p>
             </CardContent>
           </Card>
         </Link>
 
         <Link href="/gastos" className="block group">
-          <Card className="h-full transition-all group-hover:border-primary/60 group-hover:shadow-sm">
-            <CardHeader className="flex flex-row items-center justify-between px-3.5 pb-2 sm:px-6">
-              <CardDescription className="text-xs sm:text-sm">
-                Despesas do Mês
-              </CardDescription>
-              <ArrowDownRight className="h-4 w-4 shrink-0 text-rose-600" />
+          <Card className="h-full transition-colors duration-150 group-hover:border-gold/30">
+            <CardHeader className="flex flex-row items-center justify-between px-3.5 pb-1.5 sm:px-5">
+              <CardDescription className="text-xs">Despesas do Mês</CardDescription>
+              <ArrowDownRight className="h-4 w-4 shrink-0 text-rose-500" />
             </CardHeader>
-            <CardContent className="px-3.5 sm:px-6">
-              <div className="text-lg font-bold text-rose-600 sm:text-2xl">
+            <CardContent className="px-3.5 sm:px-5">
+              <div className="text-lg font-semibold tabular-nums text-rose-500 sm:text-2xl">
                 {formatMoney(kpis.monthlyExpenseBrl)}
               </div>
-              <p className="mt-1 text-[11px] text-muted-foreground sm:text-xs">
-                Fluxo &amp; Gastos →
+              <p className="mt-1 text-[11px] text-muted-foreground">
+                Ver Fluxo &amp; Orçamento →
               </p>
             </CardContent>
           </Card>
         </Link>
 
         <Link href="/gastos" className="group col-span-2 block sm:col-span-1">
-          <Card className="h-full transition-all group-hover:border-primary/60 group-hover:shadow-sm">
-            <CardHeader className="flex flex-row items-center justify-between px-4 pb-2 sm:px-6">
-              <CardDescription>Taxa de Poupança</CardDescription>
-              <PiggyBank className="h-4 w-4 text-amber-600" />
+          <Card className="h-full transition-colors duration-150 group-hover:border-gold/30">
+            <CardHeader className="flex flex-row items-center justify-between px-4 pb-1.5 sm:px-5">
+              <CardDescription className="text-xs">Taxa de Poupança</CardDescription>
+              <PiggyBank className="h-4 w-4 shrink-0 text-gold" />
             </CardHeader>
-            <CardContent className="px-4 sm:px-6">
-              <div className="text-2xl font-bold">
+            <CardContent className="px-4 sm:px-5">
+              <div className="text-xl font-semibold tabular-nums sm:text-2xl">
                 {formatPercent(kpis.savingsRatePct)}
               </div>
-              <p className="mt-1 text-xs text-muted-foreground">
-                Saldo retido • Ver Fluxo & Gastos →
+              <p className="mt-1 text-[11px] text-muted-foreground">
+                Saldo retido no mês →
               </p>
             </CardContent>
           </Card>
@@ -496,8 +597,8 @@ export function DashboardView({
       </Card>
 
       {/* Charts Grid */}
-      <section className="grid gap-6 lg:grid-cols-2">
-        <Card className="lg:col-span-2">
+      <section className="grid gap-5 lg:grid-cols-2">
+        <Card className="min-w-0 overflow-hidden">
           <CardHeader>
             <CardTitle className="text-base">Alocação de Capital</CardTitle>
             <CardDescription>
@@ -524,88 +625,7 @@ export function DashboardView({
           </CardContent>
         </Card>
 
-        <Card>
-          <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-2">
-            <div>
-              <CardTitle className="text-base">
-                Evolução Patrimonial ({evolutionData.length}{" "}
-                {evolutionData.length === 1 ? "dia" : "dias"})
-              </CardTitle>
-              <CardDescription>
-                Série histórica diária em {currency} (escala ajustada ao
-                intervalo).
-              </CardDescription>
-            </div>
-            {evolutionData.length >= 2 ? (() => {
-              const first = evolutionData[0];
-              const last = evolutionData[evolutionData.length - 1];
-              const diff = last.value - first.value;
-              const pct = first.value > 0 ? (diff / first.value) * 100 : 0;
-              const isUp = diff >= 0;
-              return (
-                <Badge
-                  variant={isUp ? "secondary" : "destructive"}
-                  className="text-xs"
-                >
-                  {isUp ? "+" : ""}
-                  {formatMoney(diff, currency)} ({isUp ? "+" : ""}
-                  {pct.toFixed(2)}% desde {first.label})
-                </Badge>
-              );
-            })() : null}
-          </CardHeader>
-          <CardContent>
-            <div className="h-72 w-full min-w-0">
-              {mounted && evolutionData.length > 0 ? (
-                <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={evolutionData}>
-                    <defs>
-                      <linearGradient id="netWorthFill" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor="#10b981" stopOpacity={0.35} />
-                        <stop offset="95%" stopColor="#10b981" stopOpacity={0} />
-                      </linearGradient>
-                    </defs>
-                    <CartesianGrid strokeDasharray="3 3" opacity={0.25} />
-                    <XAxis dataKey="label" tick={{ fontSize: 11 }} minTickGap={24} />
-                    <YAxis
-                      domain={["auto", "auto"]}
-                      tick={{ fontSize: 11 }}
-                      width={72}
-                      tickFormatter={(v) => {
-                        const num = Number(v);
-                        const prefix = currency === "USD" ? "$" : "R$";
-                        return Math.abs(num) >= 1000
-                          ? `${prefix}${(num / 1000).toFixed(1)}k`
-                          : `${prefix}${num.toFixed(0)}`;
-                      }}
-                    />
-                    <Tooltip
-                      {...RECHARTS_TOOLTIP_STYLE}
-                      formatter={(value) =>
-                        formatMoney(Number(value ?? 0), currency)
-                      }
-                    />
-                    <Area
-                      type="monotone"
-                      dataKey="value"
-                      name="Patrimônio"
-                      stroke="#10b981"
-                      strokeWidth={2}
-                      fillOpacity={1}
-                      fill="url(#netWorthFill)"
-                    />
-                  </AreaChart>
-                </ResponsiveContainer>
-              ) : (
-                <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-                  Sem snapshots disponíveis.
-                </div>
-              )}
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card>
+        <Card className="min-w-0 overflow-hidden">
           <CardHeader className="flex flex-row items-start justify-between gap-2">
             <div>
               <CardTitle className="text-base">Receitas vs. Despesas</CardTitle>
@@ -620,14 +640,32 @@ export function DashboardView({
               </Link>
             </Button>
           </CardHeader>
-          <CardContent>
+          <CardContent className="px-2 sm:px-6">
             <div className="h-72 w-full min-w-0">
               {mounted && cashflowData.length > 0 ? (
                 <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={cashflowData}>
-                    <CartesianGrid strokeDasharray="3 3" opacity={0.25} />
-                    <XAxis dataKey="monthLabel" tick={{ fontSize: 11 }} />
-                    <YAxis tick={{ fontSize: 11 }} width={64} />
+                  <BarChart
+                    data={cashflowData}
+                    margin={{ left: 0, right: 8, top: 8, bottom: 0 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" opacity={0.08} />
+                    <XAxis
+                      dataKey="monthLabel"
+                      tick={{ fontSize: 10 }}
+                      axisLine={false}
+                      tickLine={false}
+                    />
+                    <YAxis
+                      tick={{ fontSize: 10 }}
+                      width={44}
+                      axisLine={false}
+                      tickLine={false}
+                      tickFormatter={(v) =>
+                        Number(v) >= 1000
+                          ? `${(Number(v) / 1000).toFixed(0)}k`
+                          : String(v)
+                      }
+                    />
                     <Tooltip
                       {...RECHARTS_TOOLTIP_STYLE}
                       formatter={(value) =>

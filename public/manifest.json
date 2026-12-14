@@ -1,11 +1,11 @@
 {
-  "name": "Personal Finance & Wealth Hub",
-  "short_name": "Wealth Hub",
-  "description": "Painel pessoal privado para consolidação financeira, investimentos e recomendações.",
+  "name": "Vault Wealth",
+  "short_name": "Vault",
+  "description": "Painel privado para consolidação financeira, investimentos e análise quantitativa.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#09090b",
-  "theme_color": "#09090b",
+  "background_color": "#090B10",
+  "theme_color": "#090B10",
   "lang": "pt-BR",
   "orientation": "portrait-primary",
   "icons": [

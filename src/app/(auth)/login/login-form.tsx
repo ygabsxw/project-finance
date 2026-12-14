@@ -1,8 +1,9 @@
 "use client";
 
 import { useActionState } from "react";
-import { LockKeyhole, ShieldAlert } from "lucide-react";
+import { ShieldAlert } from "lucide-react";
 import { signInAction, type AuthActionState } from "@/actions/auth";
+import { VaultMark } from "@/components/brand/vault-logo";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -35,16 +36,19 @@ export function LoginForm({ queryError }: LoginFormProps) {
   const errorMessage = state.error ?? queryMessage;
 
   return (
-    <Card className="w-full max-w-md border-border/80 shadow-lg">
-      <CardHeader className="space-y-2 text-center">
-        <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-primary/10 text-primary">
-          <LockKeyhole className="h-5 w-5" />
+    <Card className="relative w-full max-w-md border-border bg-card shadow-2xl">
+      <CardHeader className="space-y-3 pb-2 text-center">
+        <VaultMark className="mx-auto h-12 w-12 rounded-xl" />
+        <div className="space-y-1">
+          <CardTitle className="text-xl font-semibold tracking-tight">
+            Vault Wealth
+          </CardTitle>
+          <p className="text-[10px] font-medium uppercase tracking-[0.2em] text-gold">
+            Private Wealth
+          </p>
         </div>
-        <CardTitle className="text-xl font-semibold tracking-tight">
-          Personal Finance & Wealth Hub
-        </CardTitle>
-        <CardDescription>
-          Acesso privado restrito ao titular autorizado. Cadastro público desabilitado.
+        <CardDescription className="text-xs">
+          Acesso privado restrito ao titular autorizado.
         </CardDescription>
       </CardHeader>
 
