@@ -11,7 +11,7 @@
 - **Nome da Aplicação (Web):** `Vault Wealth` *(subtítulo: `Private Wealth`)*
 - **Nome Curto (PWA / Ícone iPhone):** `Vault`
 - **Conceito Estético:** *Private Banking / Luxury Minimalism* inspirado em **Finary**, **Kubera**, **Copilot Money**, **Mercury** e **Linear**.
-- **Logo Oficial (SVG):** Monograma geométrico fino em **"V"** (traço `1.5px–1.75px` com linhas de precisão estilo relojoaria/cofre) em **Champagne Gold (`#D6B265`)** sobre fundo **Obsidiana (`#090B10`)**, aplicado em:
+- **Logo Oficial (SVG):** Monograma geométrico fino em **"V"** (traço `1.5px–1.75px` com linhas de precisão estilo relojoaria/cofre) em **Champagne Gold (`#D8B66B`)** sobre fundo **True Obsidian (`#070708`)**, aplicado em:
   - Sidebar desktop (`Vault Wealth`)
   - Favicon e ícones PWA (`public/icons/icon-192.svg`, `public/icons/icon-512.svg`)
   - `public/manifest.json` (`name: "Vault Wealth"`, `short_name: "Vault"`)
@@ -20,15 +20,15 @@
 
 ## 2. Tokens de Cor, Superfícies & Tipografia
 
-### Paleta Dark-First (Obsidian & Champagne Gold)
+### Paleta Dark-First (True Obsidian & Champagne Gold)
 | Token / Camada | Hex / Valor | Uso |
 | :--- | :--- | :--- |
-| **Canvas (Fundo Base)** | `#090B10` | Fundo geral da aplicação (nunca `#000000` puro). |
-| **Surface 1 (Cards)** | `#11141B` | Cards principais, sidebar e containers. |
-| **Surface 2 (Elevado / Hover)** | `#181C26` | Hover de linhas, *segmented controls* e drawers. |
-| **Hairline Border** | `rgba(255, 255, 255, 0.07)` | Bordas finas de `1px` substituindo sombras pesadas. |
-| **Brand Accent (Ouro Champanhe)** | `#D6B265` *(Dark)* / `#9A7B3A` *(Light)* | Uso **cirúrgico**: logo, indicador fino da aba ativa e brilho do **Vault AI**. |
-| **Botão Primário (CTA)** | `#F4F4F5` texto `#090B10` *(Dark)* / `#11141B` texto `#FFF` *(Light)* | Máximo 1 botão primário por seção (estética *quiet luxury* estilo Linear/Apple). |
+| **Canvas (Fundo Base)** | `#070708` | Fundo geral da aplicação (Obsidian neutro profundo, sem tom azulado). |
+| **Surface 1 (Cards)** | `#101012` | Cards principais, sidebar e containers. |
+| **Surface 2 (Elevado / Hover)** | `#19191C` | Hover de linhas, *segmented controls* e drawers. |
+| **Hairline Border** | `rgba(255, 255, 255, 0.08)` | Bordas finas de `1px` substituindo sombras pesadas. |
+| **Brand Accent (Ouro Champanhe)** | `#D8B66B` *(Dark)* / `#9A7B3A` *(Light)* | Logo, destaque do card Hero, abas ativas, barras de progresso e **Vault AI**. |
+| **Botão Primário (CTA)** | `#F5F4F0` texto `#070708` *(Dark)* / `#111113` texto `#FFF` *(Light)* | Máximo 1 botão primário por seção (estética *quiet luxury* estilo Linear/Apple). |
 | **Positivo / Ganho / Receita** | `#34D399` | Esmeralda suave apenas para retornos positivos e entradas. |
 | **Negativo / Gasto / Queda** | `#FB7185` | Coral/terracota suave apenas para despesas e quedas. |
 | **Neutro / Atenção** | `#F59E0B` | Alertas discretos e pendências (*Especificar*). |
@@ -107,7 +107,7 @@
      - *Contas & Titularidade* · *Orçamentos* · *Regras Automáticas* · *Integrações & Sistema* (Tema, Sync, Apple Pay, Exportar).
 
 6. **`/login` — Acesso Privado**
-   - Fundo Obsidiana (`#090B10`) com brilho sutil, monograma **Vault Wealth** em Champagne Gold e card central minimalista.
+   - Fundo True Obsidian (`#070708`) com brilho sutil, monograma **Vault Wealth** em Champagne Gold e card central minimalista.
 
 ---
 

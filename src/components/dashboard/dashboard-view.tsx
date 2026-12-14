@@ -125,12 +125,12 @@ export interface DashboardViewProps {
 }
 
 const CHART_COLORS = [
+  "#d8b66b",
   "#10b981",
-  "#3b82f6",
-  "#8b5cf6",
+  "#60a5fa",
+  "#a78bfa",
   "#f59e0b",
-  "#ec4899",
-  "#06b6d4",
+  "#f472b6",
 ];
 
 export function DashboardView({
@@ -349,11 +349,11 @@ export function DashboardView({
   return (
     <div className="space-y-6">
       {/* Executive Hero Net Worth & Evolution Card */}
-      <Card className="min-w-0 overflow-hidden border-border bg-card">
+      <Card className="min-w-0 overflow-hidden border-gold/25 bg-card bg-[radial-gradient(ellipse_at_top_right,rgba(216,182,107,0.10),transparent_60%)]">
         <CardContent className="space-y-5 p-4 sm:p-6">
           <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
             <div className="space-y-1.5">
-              <div className="text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground">
+              <div className="text-[11px] font-medium uppercase tracking-[0.14em] text-gold/90">
                 Patrimônio Consolidado ({currency})
               </div>
               <div className="flex flex-wrap items-baseline gap-3">
@@ -409,7 +409,7 @@ export function DashboardView({
             >
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                  <Wallet className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                  <Wallet className="h-3.5 w-3.5 shrink-0 text-gold/80" />
                   <span className="truncate">Conta Corrente</span>
                 </div>
                 <div className="mt-0.5 truncate text-sm font-semibold tabular-nums sm:text-base">
@@ -445,8 +445,8 @@ export function DashboardView({
                 >
                   <defs>
                     <linearGradient id="netWorthFill" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#D6B265" stopOpacity={0.28} />
-                      <stop offset="95%" stopColor="#D6B265" stopOpacity={0} />
+                      <stop offset="5%" stopColor="#D8B66B" stopOpacity={0.34} />
+                      <stop offset="95%" stopColor="#D8B66B" stopOpacity={0} />
                     </linearGradient>
                   </defs>
                   <CartesianGrid strokeDasharray="3 3" opacity={0.08} />
@@ -481,7 +481,7 @@ export function DashboardView({
                     type="monotone"
                     dataKey="value"
                     name="Patrimônio"
-                    stroke="#D6B265"
+                    stroke="#D8B66B"
                     strokeWidth={2}
                     fillOpacity={1}
                     fill="url(#netWorthFill)"

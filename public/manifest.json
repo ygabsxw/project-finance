@@ -4,8 +4,8 @@
   "description": "Painel privado para consolidação financeira, investimentos e análise quantitativa.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#090B10",
-  "theme_color": "#090B10",
+  "background_color": "#070708",
+  "theme_color": "#070708",
   "lang": "pt-BR",
   "orientation": "portrait-primary",
   "icons": [

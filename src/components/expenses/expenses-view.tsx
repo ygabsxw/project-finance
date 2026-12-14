@@ -1465,7 +1465,7 @@ export function ExpensesView({
                         outerRadius={86}
                         paddingAngle={3}
                       >
-                        <Cell fill="#D6B265" />
+                        <Cell fill="#D8B66B" />
                         <Cell fill="#38bdf8" />
                       </Pie>
                       <Tooltip

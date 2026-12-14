@@ -8,7 +8,7 @@ export function VaultMark({ className }: VaultMarkProps) {
   return (
     <div
       className={cn(
-        "flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-gold/30 bg-[#090B10] shadow-xs",
+        "flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-gold/40 bg-[#070708] shadow-xs",
         className,
       )}
       aria-hidden="true"
@@ -21,15 +21,15 @@ export function VaultMark({ className }: VaultMarkProps) {
       >
         <path
           d="M7.5 9L16 23.5L24.5 9"
-          stroke="#D6B265"
+          stroke="#D8B66B"
           strokeWidth="2"
           strokeLinecap="round"
           strokeLinejoin="round"
         />
         <path
           d="M12.5 9L16 15L19.5 9"
-          stroke="#D6B265"
-          strokeOpacity="0.55"
+          stroke="#D8B66B"
+          strokeOpacity="0.6"
           strokeWidth="1.5"
           strokeLinecap="round"
           strokeLinejoin="round"

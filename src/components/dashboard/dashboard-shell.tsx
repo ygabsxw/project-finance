@@ -171,7 +171,7 @@ export function DashboardShell({
                 className={cn(
                   "group relative flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors duration-150",
                   isActive
-                    ? "bg-secondary text-foreground"
+                    ? "border border-gold/20 bg-gold/10 text-foreground"
                     : "text-muted-foreground hover:bg-secondary/60 hover:text-foreground",
                 )}
               >
@@ -305,7 +305,7 @@ export function DashboardShell({
                   {activeNav.label}
                 </span>
                 <span className="text-xs text-muted-foreground">•</span>
-                <span className="text-xs text-muted-foreground">
+                <span className="text-xs font-medium text-gold/80">
                   Private Wealth
                 </span>
               </div>
@@ -339,7 +339,7 @@ export function DashboardShell({
                   className={cn(
                     "rounded-md px-2 py-1 text-[11px] font-medium transition-colors duration-150 sm:px-2.5 sm:text-xs",
                     currency === "BRL"
-                      ? "bg-card text-foreground shadow-xs"
+                      ? "border border-gold/25 bg-card text-gold shadow-xs"
                       : "text-muted-foreground hover:text-foreground",
                   )}
                 >
@@ -351,7 +351,7 @@ export function DashboardShell({
                   className={cn(
                     "rounded-md px-2 py-1 text-[11px] font-medium transition-colors duration-150 sm:px-2.5 sm:text-xs",
                     currency === "USD"
-                      ? "bg-card text-foreground shadow-xs"
+                      ? "border border-gold/25 bg-card text-gold shadow-xs"
                       : "text-muted-foreground hover:text-foreground",
                   )}
                 >
@@ -406,8 +406,8 @@ export function DashboardShell({
                 size="sm"
                 variant="outline"
                 className={cn(
-                  "h-8 border-gold/35 bg-gold/10 px-2.5 text-gold hover:bg-gold/15 hover:text-gold",
-                  chatOpen && "border-gold bg-gold/20",
+                  "h-8 border-gold/45 bg-gold/12 px-2.5 text-gold hover:bg-gold/20 hover:text-gold",
+                  chatOpen && "border-gold bg-gold/25",
                 )}
                 onClick={() => setChatOpen((prev) => !prev)}
                 title="Vault AI"
