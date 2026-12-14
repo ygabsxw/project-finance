@@ -433,6 +433,7 @@ const ALLOWED_AI_CATEGORIES = [
   "Investimentos",
   "Salário",
   "Renda Extra",
+  "Reembolso",
   "Transferência",
   "Outros",
 ] as const;
