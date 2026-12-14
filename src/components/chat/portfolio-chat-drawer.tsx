@@ -132,9 +132,9 @@ export function PortfolioChatDrawer() {
         <section
           role="dialog"
           aria-label="Chat com a Carteira"
-          className="fixed inset-0 z-50 flex h-[100dvh] w-full flex-col overflow-hidden bg-background pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] lg:inset-auto lg:bottom-20 lg:right-6 lg:z-40 lg:h-[min(70vh,540px)] lg:w-[calc(100vw-2rem)] lg:max-w-md lg:rounded-2xl lg:border lg:pt-0 lg:pb-0 lg:shadow-2xl"
+          className="fixed inset-0 z-50 flex h-[100dvh] w-full flex-col overflow-hidden bg-background pb-[env(safe-area-inset-bottom)] lg:inset-auto lg:bottom-20 lg:right-6 lg:z-40 lg:h-[min(70vh,540px)] lg:w-[calc(100vw-2rem)] lg:max-w-md lg:rounded-2xl lg:border lg:pb-0 lg:shadow-2xl"
         >
-          <div className="flex items-center justify-between border-b bg-emerald-600 px-4 py-3 text-white">
+          <div className="flex items-center justify-between border-b bg-emerald-600 px-4 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))] text-white lg:pt-3">
             <div className="flex items-center gap-2.5">
               <div className="flex h-8 w-8 items-center justify-center rounded-full bg-white/15">
                 <Sparkles className="h-4 w-4" />

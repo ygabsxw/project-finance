@@ -700,18 +700,18 @@ export function DashboardView({
                 <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                   {group.title}
                 </div>
-                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                   {group.items.map((acc) => (
                     <div
                       key={acc.id}
-                      className="flex items-center justify-between gap-3 rounded-lg border p-3"
+                      className="flex min-w-0 items-center justify-between gap-2.5 rounded-lg border p-3"
                     >
-                      <div className="min-w-0">
+                      <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
                           <span className="truncate text-sm font-medium">
                             {acc.institution}
                           </span>
-                          <Badge variant="outline" className="text-[10px]">
+                          <Badge variant="outline" className="shrink-0 text-[10px]">
                             {acc.sourceLabel}
                           </Badge>
                         </div>
