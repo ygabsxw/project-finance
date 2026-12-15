@@ -140,8 +140,12 @@ function parseNotificationDetails(params: {
     }
   }
 
-  // Fallback: match plain decimal number if no currency symbol was present
-  if (amount === null) {
+  // Fallback: match plain decimal number only for explicit manual/Apple Pay payloads,
+  // never for raw notification text (prevents health/fitness/promo numbers like "6,00 km" becoming R$ 6,00)
+  const isRawNotification = Boolean(
+    params.title || params.body || params.text || params.appName,
+  );
+  if (amount === null && !isRawNotification) {
     const plainMatch = combined.match(/\b(\d{1,5}[.,]\d{2})\b/);
     if (plainMatch) {
       const numeric = parseCurrencyAmount(plainMatch[1]);
@@ -215,7 +219,7 @@ function resolveAccountSpec(
   },
   extraHint: string,
   detectedCurrency: "BRL" | "USD" | null,
-): ResolvedAccountSpec {
+): ResolvedAccountSpec | null {
   const hint =
     `${data.cardName ?? ""} ${data.institution ?? ""} ${data.accountName ?? ""} ${extraHint}`
       .normalize("NFD")
@@ -283,24 +287,56 @@ function resolveAccountSpec(
     };
   }
 
-  const institution =
-    data.institution?.trim() || data.cardName?.trim() || "Itaú";
+  if (hint.includes("inter")) {
+    const currency = detectedCurrency ?? "BRL";
+    return {
+      institution: "Inter",
+      accountName: data.accountName || "BANCO INTER",
+      accountType: data.accountType ?? AccountType.CHECKING,
+      currency,
+      suggestedCategory: data.category,
+    };
+  }
+
+  if (hint.includes("itau")) {
+    const currency = detectedCurrency ?? "BRL";
+    return {
+      institution: "Itaú",
+      accountName: data.accountName || (data.cardName ? data.cardName : "Itaú (Atalho)"),
+      accountType:
+        data.accountType ??
+        (data.cardName ? AccountType.CREDIT_CARD : AccountType.CHECKING),
+      currency,
+      suggestedCategory: data.category,
+    };
+  }
+
+  const explicitInstitution =
+    data.institution?.trim() || data.cardName?.trim() || null;
+
+  if (!explicitInstitution) {
+    return null;
+  }
+
   const accountName =
     data.accountName?.trim() ||
     data.cardName?.trim() ||
-    `${institution} (Atalho)`;
+    `${explicitInstitution} (Atalho)`;
   const accountType =
     data.accountType ??
     (data.cardName ? AccountType.CREDIT_CARD : AccountType.CHECKING);
 
   return {
-    institution,
+    institution: explicitInstitution,
     accountName,
     accountType,
     currency: detectedCurrency ?? "BRL",
     suggestedCategory: data.category,
   };
 }
+
+const NON_TRANSACTION_NOTIFICATION_REGEX =
+  /(cumprir sua meta|sua meta|fatura fechada|fecha em|vencimento|codigo de verificacao|token|otp|promocao|desconto|ganhe|convide|novidade|atualizacao disponivel)/i;
 
 export async function POST(request: Request) {
   const authHeader = request.headers.get("authorization");
@@ -336,6 +372,30 @@ export async function POST(request: Request) {
 
   try {
     const payload = parsed.data;
+    const rawNotificationCombined = [
+      payload.notificationTitle,
+      payload.notificationBody,
+      payload.notificationText,
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "");
+
+    if (
+      rawNotificationCombined &&
+      NON_TRANSACTION_NOTIFICATION_REGEX.test(rawNotificationCombined)
+    ) {
+      return NextResponse.json(
+        {
+          ok: true,
+          ignored: true,
+          reason: "Notification appears to be a reminder/goal/promo, not a transaction.",
+        },
+        { status: 200 },
+      );
+    }
+
     const notifDetails = parseNotificationDetails({
       title: payload.notificationTitle,
       body: payload.notificationBody,
@@ -382,6 +442,18 @@ export async function POST(request: Request) {
       notifDetails.hintText,
       detectedCurrency,
     );
+
+    if (!spec) {
+      return NextResponse.json(
+        {
+          ok: true,
+          ignored: true,
+          reason:
+            "Unrecognized institution in notification/payload; skipped to avoid false Itaú fallback.",
+        },
+        { status: 200 },
+      );
+    }
 
     let account = await prisma.account.findFirst({
       where: {
