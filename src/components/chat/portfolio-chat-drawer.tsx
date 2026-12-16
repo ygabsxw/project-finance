@@ -151,7 +151,7 @@ export function PortfolioChatDrawer({
         <section
           role="dialog"
           aria-label="Vault AI — Chat com a Carteira"
-          className="fixed inset-0 z-50 flex h-[100dvh] w-full flex-col overflow-hidden bg-background pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] lg:inset-y-0 lg:right-0 lg:left-auto lg:z-40 lg:h-screen lg:w-full lg:max-w-md lg:border-l lg:pt-0 lg:pb-0 lg:shadow-2xl"
+          className="fixed inset-0 z-50 flex h-[100dvh] w-full flex-col overflow-hidden bg-background pt-[env(safe-area-inset-top)] pb-[max(1.25rem,env(safe-area-inset-bottom))] lg:inset-y-0 lg:right-0 lg:left-auto lg:z-40 lg:h-screen lg:w-full lg:max-w-md lg:border-l lg:pt-0 lg:pb-0 lg:shadow-2xl"
         >
           <div className="flex items-center justify-between border-b bg-card px-4 py-3.5">
             <div className="flex items-center gap-2.5">

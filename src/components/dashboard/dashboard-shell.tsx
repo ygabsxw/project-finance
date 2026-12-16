@@ -271,7 +271,7 @@ export function DashboardShell({
             onClick={() => setMobileOpen(false)}
             aria-hidden="true"
           />
-          <aside className="fixed inset-y-0 left-0 z-50 w-72 border-r bg-card pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] shadow-2xl">
+          <aside className="fixed inset-y-0 left-0 z-50 w-72 border-r bg-card pt-[env(safe-area-inset-top)] pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl">
             {sidebarContent}
           </aside>
         </div>
@@ -422,7 +422,7 @@ export function DashboardShell({
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-7xl overflow-x-clip px-3.5 py-4 pb-[calc(5.5rem+env(safe-area-inset-bottom))] sm:px-6 sm:py-6 lg:pb-8">
+        <main className="mx-auto w-full max-w-7xl overflow-x-clip px-3.5 py-4 pb-[calc(6.75rem+env(safe-area-inset-bottom))] sm:px-6 sm:py-6 lg:pb-8">
           {/* Mobile Subtle Sync Strip on Home */}
           {pathname === "/" ? (
             <div className="mb-3 flex items-center justify-between rounded-lg border bg-card px-3 py-2 text-[11px] text-muted-foreground lg:hidden">
@@ -450,7 +450,7 @@ export function DashboardShell({
       {/* Mobile Bottom Navigation */}
       <nav
         aria-label="Navegação rápida mobile"
-        className="fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t bg-card pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] lg:hidden"
+        className="fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t bg-card px-2 pt-2 pb-[max(1.375rem,env(safe-area-inset-bottom))] lg:hidden"
       >
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
