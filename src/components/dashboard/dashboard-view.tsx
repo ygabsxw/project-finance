@@ -12,6 +12,7 @@ import {
   Pencil,
   PiggyBank,
   Plus,
+  Target,
   Wallet,
 } from "lucide-react";
 import {
@@ -102,6 +103,23 @@ export interface DashboardAccountItem {
   sourceLabel: "Open Finance" | "Binance" | "Manual";
 }
 
+export interface DashboardGoalPreview {
+  totalCount: number;
+  totalSavedBrl: number;
+  totalTargetBrl: number;
+  overallProgressPct: number;
+  items: Array<{
+    id: string;
+    name: string;
+    monthsRemaining: number;
+    progressPct: number;
+    currentSavedBrl: number;
+    effectiveTargetBrl: number;
+    requiredMonthlyBrl: number;
+    status: "COMPLETED" | "ON_TRACK" | "ATTENTION" | "BEHIND";
+  }>;
+}
+
 export interface DashboardViewProps {
   kpis: {
     totalNetWorthBrl: number;
@@ -122,6 +140,7 @@ export interface DashboardViewProps {
   cfoInsight?: CfoInsightCardData | null;
   silentLeakAudit?: SilentLeakAuditResult | null;
   indicators?: AllMarketIndicators | null;
+  goalsPreview?: DashboardGoalPreview | null;
 }
 
 const CHART_COLORS = [
@@ -146,6 +165,7 @@ export function DashboardView({
   cfoInsight = null,
   silentLeakAudit = null,
   indicators = null,
+  goalsPreview = null,
 }: DashboardViewProps) {
   const router = useRouter();
   const { currency, convertFromBrl, formatMoney } = useCurrency();
@@ -783,6 +803,75 @@ export function DashboardView({
             ))}
         </CardContent>
       </Card>
+
+      {/* Metas & Projetos Preview */}
+      {goalsPreview ? (
+        <Card className="border-gold/25 bg-card">
+          <CardHeader className="flex flex-row items-center justify-between gap-2 pb-3">
+            <div>
+              <CardTitle className="flex items-center gap-2 text-base">
+                <Target className="h-4 w-4 text-gold" />
+                Metas &amp; Projetos
+              </CardTitle>
+              <CardDescription className="text-xs tabular-nums">
+                {goalsPreview.totalCount > 0
+                  ? `${formatMoney(goalsPreview.totalSavedBrl)} acumulados de ${formatMoney(goalsPreview.totalTargetBrl)} (${goalsPreview.overallProgressPct.toFixed(0)}%)`
+                  : "Planeje viagem, carro ou imóvel com aporte líquido por prazo"}
+              </CardDescription>
+            </div>
+            <Link
+              href="/metas"
+              className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-gold hover:underline"
+            >
+              <span>Gerenciar</span>
+              <ArrowRight className="h-3.5 w-3.5" />
+            </Link>
+          </CardHeader>
+          <CardContent>
+            {goalsPreview.items.length > 0 ? (
+              <div className="grid gap-3 sm:grid-cols-3">
+                {goalsPreview.items.map((goal) => (
+                  <Link
+                    key={goal.id}
+                    href="/metas"
+                    className="block space-y-2 rounded-xl border border-border/70 bg-secondary/30 p-3 transition-colors duration-150 hover:border-gold/35 hover:bg-secondary/50"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate text-sm font-medium">
+                        {goal.name}
+                      </span>
+                      <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
+                        {goal.monthsRemaining}m
+                      </span>
+                    </div>
+                    <Progress value={goal.progressPct} className="h-1.5" />
+                    <div className="flex items-center justify-between text-[11px] text-muted-foreground tabular-nums">
+                      <span>{formatMoney(goal.currentSavedBrl)}</span>
+                      <span className="text-gold">
+                        {goal.status === "COMPLETED"
+                          ? "100%"
+                          : `${formatMoney(goal.requiredMonthlyBrl)}/mês`}
+                      </span>
+                    </div>
+                  </Link>
+                ))}
+              </div>
+            ) : (
+              <Link
+                href="/metas"
+                className="flex items-center justify-between rounded-xl border border-dashed border-gold/35 bg-gold/5 px-4 py-3 text-xs transition-colors hover:bg-gold/10"
+              >
+                <span className="text-muted-foreground">
+                  Nenhuma meta criada ainda. Toque para simular viagem, carro ou entrada de imóvel.
+                </span>
+                <span className="shrink-0 font-semibold text-gold">
+                  Criar Meta →
+                </span>
+              </Link>
+            )}
+          </CardContent>
+        </Card>
+      ) : null}
 
       <CfoInsightsSection
         cfoInsight={cfoInsight}

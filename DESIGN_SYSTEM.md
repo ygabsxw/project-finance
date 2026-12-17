@@ -49,7 +49,7 @@
 ### A. Experiência Web (`lg+` / Desktop)
 1. **Sidebar Fixa Esquerda (`240px`):**
    - Topo: Monograma **Vault** + `Vault Wealth / Private Wealth`.
-   - Navegação principal (5 rotas): **Início**, **Fluxo & Orçamento**, **Extrato**, **Carteira**, **Configurações**.
+   - Navegação principal (6 rotas): **Início**, **Fluxo & Orçamento**, **Extrato**, **Carteira**, **Metas & Projetos**, **Configurações**.
    - Rodapé discreto: e-mail, dólar de referência, último sync, versão (`package.json`) e botão Sair.
 2. **Header Superior:** título contextual ou barra discreta com seletor `BRL / USD`, tema, `+ Lançamento`, `Sincronizar` e botão do **Vault AI** (painel lateral direito).
 3. **Bento Grid & Tabelas Limpas:**
@@ -64,10 +64,10 @@
 2. **Header Mobile Enxuto (App Bancário):**
    - Esquerda: Menu + monograma `Vault` + título curto da página.
    - Direita: **Modo Privacidade (olho)**, `BRL/USD`, `+` (Lançar) e ícone **Vault AI** *(no topo, sem botão flutuante por cima dos cards)*.
-   - **Sincronização rápida no mobile:** faixa sutil no topo da Home (`Último sync: ... • Sincronizar`) para 1 toque rápido sem poluir o header.
-   - Ações secundárias (Tema, Sair) no menu lateral / Configurações.
+   - **Sincronização rápida & Ajustes no mobile:** faixa sutil no topo da Home (`Atualizado: ... • Ajustes • Sincronizar`) para 1 toque rápido sem poluir o header.
+   - Ações secundárias (Configurações, Tema, Sair) no menu lateral (hambúrguer) + atalho `Ajustes` na Home.
 3. **Bottom Tab Bar Nativa:**
-   - 5 itens fixos na base (`Início`, `Fluxo`, `Extrato`, `Carteira`, `Ajustes`) com `pb-[max(0.5rem,env(safe-area-inset-bottom))]` e feedback tátil (`active:scale-95`).
+   - 5 itens fixos na base (`Início`, `Fluxo`, `Extrato`, `Carteira`, `Metas`) com `pb-[max(1.375rem,env(safe-area-inset-bottom))]` e feedback tátil (`active:scale-95`). `/regras` (Configurações) fica no menu lateral e no atalho `Ajustes` da Home.
 4. **Listas Nativas + Bottom Sheets (Zero Scroll Horizontal):**
    - **Nunca** renderizar `<Table>` larga no mobile (`hidden md:block` para tabela; `md:hidden` para lista nativa).
    - Listas mobile mostram no máximo **2 linhas por item** (Esquerda: Título + Subtítulo; Direita: Valor + Categoria/Variação).
@@ -102,11 +102,16 @@
    - Lista minimalista estilo Kubera/Finary + **Drawer ao clicar no ativo** (Preço Médio, Atual, Qtd, Peso, Editar/Excluir).
    - Ferramentas intactas por aba (Simulador de Aporte, Comparador Líquido + Tesouro Direto, Scoring Ações/ETFs + Notícias + Radar, Análise Cripto + Ciclo).
 
-5. **`/regras` — Configurações**
+5. **`/metas` — Metas & Projetos (Goal-Based Investing `v0.13.0`)**
+   - Painel de Viabilidade (Acumulado · Aporte Mensal vs. Sobra Real · Patrimônio Carimbado vs. Livre).
+   - Cards por projeto (*Viagem*, *Carro*, *Imóvel com Entrada %*, *Reserva*, *USD*) com barra Champagne Gold + cálculo de juros compostos líquidos de IR e correção IPCA opcional.
+   - Drawer de detalhes com recomendação pelo prazo (*Curto / Médio / Longo*), comparação LCI/LCA vs CDB, alerta de *Glide Path*, simulador interativo *"E se?"* e vinculação híbrida de ativos reais da Carteira.
+
+6. **`/regras` — Configurações**
    - Renomeado para **Configurações** na interface, organizado em sub-abas:
      - *Contas & Titularidade* · *Orçamentos* · *Regras Automáticas* · *Integrações & Sistema* (Tema, Sync, Apple Pay, Exportar).
 
-6. **`/login` — Acesso Privado**
+7. **`/login` — Acesso Privado**
    - Fundo True Obsidian (`#070708`) com brilho sutil, monograma **Vault Wealth** em Champagne Gold e card central minimalista.
 
 ---

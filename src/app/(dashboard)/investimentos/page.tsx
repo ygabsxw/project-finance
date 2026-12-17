@@ -67,6 +67,7 @@ export default async function InvestmentsPage({
     cryptoOpportunityRadar,
     cryptoOverview,
     btcInitialHistory,
+    goalAssetLinks,
   ] = await Promise.all([
     prisma.asset.findMany({
       orderBy: [{ assetClass: "asc" }, { symbol: "asc" }],
@@ -87,7 +88,26 @@ export default async function InvestmentsPage({
     fetchCryptoOpportunityRadar().catch(() => null),
     fetchMarketOverview().catch(() => ({ cards: [], usdBrlRate: 5.7 })),
     fetchAssetHistory("BTC", "1D").catch(() => null),
+    prisma.goalAssetLink
+      .findMany({
+        include: { goal: { select: { name: true } } },
+      })
+      .catch(() => []),
   ]);
+
+  const goalLinksByAssetId: Record<
+    string,
+    Array<{ goalName: string; allocationPct: number }>
+  > = {};
+  for (const link of goalAssetLinks) {
+    if (!goalLinksByAssetId[link.assetId]) {
+      goalLinksByAssetId[link.assetId] = [];
+    }
+    goalLinksByAssetId[link.assetId].push({
+      goalName: link.goal.name,
+      allocationPct: toNumber(link.allocationPct),
+    });
+  }
 
   const usdBrlRate = latestSnapshot
     ? toNumber(latestSnapshot.usdBrlRate)
@@ -125,6 +145,7 @@ export default async function InvestmentsPage({
       cryptoOpportunityRadar={cryptoOpportunityRadar}
       cryptoCards={cryptoOverview.cards}
       cryptoInitialHistory={btcInitialHistory}
+      goalLinksByAssetId={goalLinksByAssetId}
     />
   );
 }

@@ -6,6 +6,7 @@ import { resolveModelsForTask } from "@/lib/ai/provider";
 import { sanitizeTransactionForAi } from "@/lib/ai/sanitizer";
 import { requireAuthorizedUser, UnauthorizedError } from "@/lib/auth-guard";
 import { toNumber } from "@/lib/engines/classifier";
+import { evaluateGoalsOverview } from "@/lib/engines/goals";
 import { ASSET_CLASS_LABELS } from "@/lib/format";
 import { getAllMarketIndicators } from "@/lib/integrations/macro-onchain";
 import { fetchUsdBrlRate } from "@/lib/integrations/market-data";
@@ -273,6 +274,95 @@ function buildFinanceTools() {
         return getAllMarketIndicators();
       },
     }),
+
+    getFinancialGoals: tool({
+      description:
+        "Retorna as metas e projetos financeiros (viagem, carro, imóvel, reserva), com saldo acumulado, percentual de conclusão, prazo restante, aporte mensal recomendado e estratégia sugerida pelo prazo.",
+      inputSchema: z.object({}),
+      execute: async () => {
+        const [rawGoals, latestSnapshot, indicators] = await Promise.all([
+          prisma.financialGoal.findMany({
+            include: {
+              assetLinks: {
+                include: { asset: true },
+              },
+            },
+            orderBy: { targetDate: "asc" },
+          }),
+          prisma.netWorthSnapshot.findFirst({
+            orderBy: { date: "desc" },
+            select: { usdBrlRate: true },
+          }),
+          getAllMarketIndicators().catch(() => null),
+        ]);
+
+        const usdBrlRate = latestSnapshot
+          ? toNumber(latestSnapshot.usdBrlRate)
+          : 5.7;
+
+        const evaluated = evaluateGoalsOverview({
+          goals: rawGoals.map((goal) => ({
+            id: goal.id,
+            name: goal.name,
+            category: goal.category,
+            targetAmount: toNumber(goal.targetAmount),
+            downPaymentPct:
+              goal.downPaymentPct !== null ? toNumber(goal.downPaymentPct) : null,
+            manualSavedAmount: toNumber(goal.manualSavedAmount),
+            monthlyContributionPlan:
+              goal.monthlyContributionPlan !== null
+                ? toNumber(goal.monthlyContributionPlan)
+                : null,
+            currency: goal.currency.toUpperCase() === "USD" ? "USD" : "BRL",
+            targetDateIso: goal.targetDate.toISOString(),
+            adjustForInflation: goal.adjustForInflation,
+            notes: goal.notes,
+            assetLinks: goal.assetLinks.map((link) => ({
+              id: link.id,
+              assetId: link.assetId,
+              symbol: link.asset.symbol,
+              name: link.asset.name,
+              assetClass: link.asset.assetClass,
+              institution: link.asset.institution,
+              currency: link.asset.currency.toUpperCase() === "USD" ? "USD" : "BRL",
+              totalValueNative: Math.max(
+                0,
+                toNumber(link.asset.quantity) * toNumber(link.asset.currentPrice),
+              ),
+              allocationPct: toNumber(link.allocationPct),
+            })),
+          })),
+          totalPortfolioBrl: 0,
+          estimatedMonthlySurplusBrl: 0,
+          usdBrlRate,
+          indicators,
+        });
+
+        return {
+          totalGoals: evaluated.goals.length,
+          totalSavedBrl: Number(evaluated.totalSavedBrl.toFixed(2)),
+          totalTargetBrl: Number(evaluated.totalTargetBrl.toFixed(2)),
+          totalRequiredMonthlyBrl: Number(
+            evaluated.totalRequiredMonthlyBrl.toFixed(2),
+          ),
+          goals: evaluated.goals.map((g) => ({
+            name: g.name,
+            category: g.categoryLabel,
+            currency: g.currency,
+            currentSavedAmount: Number(g.currentSavedAmount.toFixed(2)),
+            effectiveTargetAmount: Number(g.effectiveTargetAmount.toFixed(2)),
+            progressPct: Number(g.progressPct.toFixed(1)),
+            monthsRemaining: g.monthsRemaining,
+            requiredMonthlyContribution: Number(
+              g.requiredMonthlyContribution.toFixed(2),
+            ),
+            recommendedStrategy: g.recommendation.strategyTitle,
+            recommendedMix: g.recommendation.recommendedMix,
+            netAnnualReturnPct: g.recommendation.netAnnualReturnPct,
+          })),
+        };
+      },
+    }),
   };
 }
 
@@ -317,7 +407,7 @@ export async function POST(request: Request) {
   const tools = buildFinanceTools();
   const systemPrompt = [
     "Você é o assistente financeiro pessoal do Wealth Hub falando em português do Brasil.",
-    "Sempre consulte as ferramentas disponíveis antes de responder perguntas sobre gastos, transações, alocação patrimonial, Selic/IPCA ou indicadores de Bitcoin/Cripto.",
+    "Sempre consulte as ferramentas disponíveis antes de responder perguntas sobre gastos, transações, alocação patrimonial, metas financeiras, Selic/IPCA ou indicadores de Bitcoin/Cripto.",
     "Nunca invente valores ou percentuais: utilize exclusivamente os números retornados pelas ferramentas.",
     "Formate valores monetários no padrão brasileiro (R$ 1.234,56) e responda de forma direta e acionável.",
   ].join(" ");

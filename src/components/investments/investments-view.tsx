@@ -118,6 +118,10 @@ interface InvestmentsViewProps {
   cryptoOpportunityRadar?: CryptoOpportunityRadarResult | null;
   cryptoCards?: MarketOverviewCard[];
   cryptoInitialHistory?: AssetHistoryResponse | null;
+  goalLinksByAssetId?: Record<
+    string,
+    Array<{ goalName: string; allocationPct: number }>
+  >;
 }
 
 const ALL_CLASSES = Object.values(AssetClass);
@@ -134,6 +138,7 @@ export function InvestmentsView({
   cryptoOpportunityRadar = null,
   cryptoCards = [],
   cryptoInitialHistory = null,
+  goalLinksByAssetId = {},
 }: InvestmentsViewProps) {
   const router = useRouter();
   const { usdBrlRate, formatMoney } = useCurrency();
@@ -1366,6 +1371,22 @@ export function InvestmentsView({
                 </div>
               </div>
             </div>
+
+            {/* Earmarked Goals (if any) */}
+            {(goalLinksByAssetId[detailAsset.id]?.length ?? 0) > 0 ? (
+              <div className="mt-4 rounded-xl border border-gold/25 bg-gold/5 p-3 text-xs">
+                <div className="font-medium text-gold">
+                  Vinculado a Metas Financeiras
+                </div>
+                <div className="mt-1 space-y-0.5 text-muted-foreground tabular-nums">
+                  {goalLinksByAssetId[detailAsset.id].map((item, idx) => (
+                    <div key={`${item.goalName}-${idx}`}>
+                      • {item.goalName} ({item.allocationPct.toFixed(0)}%)
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
 
             {/* Actions */}
             <div className="mt-6 flex flex-col gap-2 sm:flex-row">

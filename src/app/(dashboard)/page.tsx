@@ -10,6 +10,7 @@ import {
 import { requireAuthorizedUser, UnauthorizedError } from "@/lib/auth-guard";
 import { generateRecommendations } from "@/lib/engines/advisor";
 import { toNumber } from "@/lib/engines/classifier";
+import { evaluateGoalsOverview } from "@/lib/engines/goals";
 import { ASSET_CLASS_LABELS } from "@/lib/format";
 import { getAllMarketIndicators } from "@/lib/integrations/macro-onchain";
 import { prisma } from "@/lib/prisma";
@@ -44,6 +45,7 @@ export default async function DashboardHomePage() {
     latestMonthlyInsight,
     cachedLeakAudit,
     indicators,
+    rawGoals,
   ] = await Promise.all([
     prisma.account.findMany(),
     prisma.asset.findMany(),
@@ -56,6 +58,16 @@ export default async function DashboardHomePage() {
       where: { key: SILENT_LEAKS_CACHE_KEY },
     }),
     getAllMarketIndicators().catch(() => null),
+    prisma.financialGoal
+      .findMany({
+        include: {
+          assetLinks: {
+            include: { asset: true },
+          },
+        },
+        orderBy: { targetDate: "asc" },
+      })
+      .catch(() => []),
   ]);
 
   const usdBrlRate =
@@ -228,6 +240,62 @@ export default async function DashboardHomePage() {
     ? (cachedLeakAudit.payloadJson as unknown as SilentLeakAuditResult)
     : null;
 
+  const goalsOverview = evaluateGoalsOverview({
+    goals: rawGoals.map((goal) => ({
+      id: goal.id,
+      name: goal.name,
+      category: goal.category,
+      targetAmount: toNumber(goal.targetAmount),
+      downPaymentPct:
+        goal.downPaymentPct !== null ? toNumber(goal.downPaymentPct) : null,
+      manualSavedAmount: toNumber(goal.manualSavedAmount),
+      monthlyContributionPlan:
+        goal.monthlyContributionPlan !== null
+          ? toNumber(goal.monthlyContributionPlan)
+          : null,
+      currency: goal.currency.toUpperCase() === "USD" ? "USD" : "BRL",
+      targetDateIso: goal.targetDate.toISOString(),
+      adjustForInflation: goal.adjustForInflation,
+      notes: goal.notes,
+      assetLinks: goal.assetLinks.map((link) => ({
+        id: link.id,
+        assetId: link.assetId,
+        symbol: link.asset.symbol,
+        name: link.asset.name,
+        assetClass: link.asset.assetClass,
+        institution: link.asset.institution,
+        currency: link.asset.currency.toUpperCase() === "USD" ? "USD" : "BRL",
+        totalValueNative: Math.max(
+          0,
+          toNumber(link.asset.quantity) * toNumber(link.asset.currentPrice),
+        ),
+        allocationPct: toNumber(link.allocationPct),
+      })),
+    })),
+    totalPortfolioBrl: totalNetWorthBrl,
+    estimatedMonthlySurplusBrl: Math.max(0, monthlyIncomeBrl - monthlyExpenseBrl),
+    usdBrlRate,
+    indicators,
+    now,
+  });
+
+  const goalsPreview = {
+    totalCount: goalsOverview.goals.length,
+    totalSavedBrl: goalsOverview.totalSavedBrl,
+    totalTargetBrl: goalsOverview.totalTargetBrl,
+    overallProgressPct: goalsOverview.overallProgressPct,
+    items: goalsOverview.goals.slice(0, 3).map((g) => ({
+      id: g.id,
+      name: g.name,
+      monthsRemaining: g.monthsRemaining,
+      progressPct: g.progressPct,
+      currentSavedBrl: g.currentSavedBrl,
+      effectiveTargetBrl: g.effectiveTargetBrl,
+      requiredMonthlyBrl: g.requiredMonthlyBrl,
+      status: g.status,
+    })),
+  };
+
   return (
     <DashboardView
       kpis={{
@@ -253,6 +321,7 @@ export default async function DashboardHomePage() {
       cfoInsight={serializedCfoInsight}
       silentLeakAudit={serializedLeakAudit}
       indicators={indicators}
+      goalsPreview={goalsPreview}
     />
   );
 }

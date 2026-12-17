@@ -19,6 +19,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Sun,
+  Target,
   X,
 } from "lucide-react";
 import { signOutAction } from "@/actions/auth";
@@ -42,7 +43,7 @@ interface DashboardShellProps {
   children: ReactNode;
 }
 
-const NAV_ITEMS = [
+const SIDEBAR_NAV_ITEMS = [
   { href: "/", label: "Início", shortLabel: "Início", icon: LayoutDashboard },
   {
     href: "/gastos",
@@ -63,12 +64,22 @@ const NAV_ITEMS = [
     icon: PieChart,
   },
   {
+    href: "/metas",
+    label: "Metas & Projetos",
+    shortLabel: "Metas",
+    icon: Target,
+  },
+  {
     href: "/regras",
     label: "Configurações",
     shortLabel: "Ajustes",
     icon: SlidersHorizontal,
   },
 ] as const;
+
+const MOBILE_BOTTOM_NAV_ITEMS = SIDEBAR_NAV_ITEMS.filter(
+  (item) => item.href !== "/regras",
+);
 
 export function DashboardShell({
   userEmail,
@@ -127,9 +138,9 @@ export function DashboardShell({
     : "Não sincronizado";
 
   const activeNav =
-    NAV_ITEMS.find((item) =>
+    SIDEBAR_NAV_ITEMS.find((item) =>
       item.href === "/" ? pathname === "/" : pathname.startsWith(item.href),
-    ) ?? NAV_ITEMS[0];
+    ) ?? SIDEBAR_NAV_ITEMS[0];
 
   const sidebarContent = (
     <div className="flex h-full flex-col justify-between p-4">
@@ -156,7 +167,7 @@ export function DashboardShell({
         </div>
 
         <nav className="space-y-1" aria-label="Navegação principal">
-          {NAV_ITEMS.map((item) => {
+          {SIDEBAR_NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const isActive =
               item.href === "/"
@@ -425,21 +436,30 @@ export function DashboardShell({
         <main className="mx-auto w-full max-w-7xl overflow-x-clip px-3.5 py-4 pb-[calc(6.75rem+env(safe-area-inset-bottom))] sm:px-6 sm:py-6 lg:pb-8">
           {/* Mobile Subtle Sync Strip on Home */}
           {pathname === "/" ? (
-            <div className="mb-3 flex items-center justify-between rounded-lg border bg-card px-3 py-2 text-[11px] text-muted-foreground lg:hidden">
-              <span className="tabular-nums">
+            <div className="mb-3 flex items-center justify-between gap-2 rounded-lg border bg-card px-3 py-2 text-[11px] text-muted-foreground lg:hidden">
+              <span className="truncate tabular-nums">
                 Atualizado: <strong className="text-foreground">{formattedLastSync}</strong>
               </span>
-              <button
-                type="button"
-                onClick={handleSync}
-                disabled={isSyncing}
-                className="inline-flex items-center gap-1 font-medium text-gold transition-opacity active:opacity-70 disabled:opacity-50"
-              >
-                <RefreshCw
-                  className={cn("h-3 w-3", isSyncing && "animate-spin")}
-                />
-                {isSyncing ? "Sincronizando..." : "Sincronizar"}
-              </button>
+              <div className="flex shrink-0 items-center gap-3">
+                <Link
+                  href="/regras"
+                  className="inline-flex items-center gap-1 text-muted-foreground transition-colors hover:text-foreground"
+                >
+                  <SlidersHorizontal className="h-3 w-3 text-gold" />
+                  <span>Ajustes</span>
+                </Link>
+                <button
+                  type="button"
+                  onClick={handleSync}
+                  disabled={isSyncing}
+                  className="inline-flex items-center gap-1 font-medium text-gold transition-opacity active:opacity-70 disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={cn("h-3 w-3", isSyncing && "animate-spin")}
+                  />
+                  {isSyncing ? "Sincronizando..." : "Sincronizar"}
+                </button>
+              </div>
             </div>
           ) : null}
 
@@ -452,7 +472,7 @@ export function DashboardShell({
         aria-label="Navegação rápida mobile"
         className="fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t bg-card px-2 pt-2 pb-[max(1.375rem,env(safe-area-inset-bottom))] lg:hidden"
       >
-        {NAV_ITEMS.map((item) => {
+        {MOBILE_BOTTOM_NAV_ITEMS.map((item) => {
           const Icon = item.icon;
           const isActive =
             item.href === "/"

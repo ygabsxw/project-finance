@@ -42,6 +42,15 @@ enum AssetClass {
   CASH
 }
 
+enum GoalCategory {
+  TRAVEL
+  VEHICLE
+  REAL_ESTATE
+  EMERGENCY
+  PURCHASE
+  CUSTOM
+}
+
 model Account {
   id               String           @id @default(cuid())
   externalId       String?          @unique
@@ -107,18 +116,19 @@ model ClassificationRule {
 }
 
 model Asset {
-  id           String     @id @default(cuid())
-  externalId   String?    @unique
+  id           String          @id @default(cuid())
+  externalId   String?         @unique
   symbol       String
   name         String
   assetClass   AssetClass
   institution  String
-  quantity     Decimal    @db.Decimal(18, 8)
-  averagePrice Decimal    @db.Decimal(14, 4)
-  currentPrice Decimal    @db.Decimal(14, 4)
-  currency     String     @default("BRL")
-  isLiquid     Boolean    @default(false)
-  updatedAt    DateTime   @updatedAt
+  quantity     Decimal         @db.Decimal(18, 8)
+  averagePrice Decimal         @db.Decimal(14, 4)
+  currentPrice Decimal         @db.Decimal(14, 4)
+  currency     String          @default("BRL")
+  isLiquid     Boolean         @default(false)
+  goalLinks    GoalAssetLink[]
+  updatedAt    DateTime        @updatedAt
 }
 
 model AllocationTarget {
@@ -163,4 +173,35 @@ model MarketIndicatorCache {
   payloadJson Json
   expiresAt   DateTime
   updatedAt   DateTime @updatedAt
+}
+
+model FinancialGoal {
+  id                      String          @id @default(cuid())
+  name                    String
+  category                GoalCategory    @default(CUSTOM)
+  targetAmount            Decimal         @db.Decimal(14, 2)
+  downPaymentPct          Decimal?        @db.Decimal(5, 2)
+  manualSavedAmount       Decimal         @default(0) @db.Decimal(14, 2)
+  monthlyContributionPlan Decimal?        @db.Decimal(14, 2)
+  currency                String          @default("BRL")
+  targetDate              DateTime
+  adjustForInflation      Boolean         @default(false)
+  notes                   String?
+  assetLinks              GoalAssetLink[]
+  createdAt               DateTime        @default(now())
+  updatedAt               DateTime        @updatedAt
+
+  @@index([targetDate])
+}
+
+model GoalAssetLink {
+  id            String        @id @default(cuid())
+  goalId        String
+  goal          FinancialGoal @relation(fields: [goalId], references: [id], onDelete: Cascade)
+  assetId       String
+  asset         Asset         @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  allocationPct Decimal       @default(100) @db.Decimal(5, 2)
+
+  @@unique([goalId, assetId])
+  @@index([assetId])
 }
