@@ -492,16 +492,34 @@ export async function POST(request: Request) {
       });
     }
 
-    // Anti-duplication guard (prevents double logging when NFC + Notification fire together)
+    // Anti-duplication guard:
+    // 1) Prevents double logging when NFC + Notification fire together (same institution, ±3 min)
+    // 2) Prevents creating a duplicate when Pluggy already synced the official tx (same institution, ±24h)
     const duplicate = await prisma.transaction.findFirst({
       where: {
-        accountId: account.id,
+        account: {
+          institution: {
+            equals: account.institution,
+            mode: "insensitive",
+          },
+        },
         type: resolvedType,
         amount: resolvedAmount.toFixed(2),
-        date: {
-          gte: new Date(txDate.getTime() - DEDUP_WINDOW_MS),
-          lte: new Date(txDate.getTime() + DEDUP_WINDOW_MS),
-        },
+        OR: [
+          {
+            date: {
+              gte: new Date(txDate.getTime() - DEDUP_WINDOW_MS),
+              lte: new Date(txDate.getTime() + DEDUP_WINDOW_MS),
+            },
+          },
+          {
+            externalId: { startsWith: "pluggy-tx-" },
+            date: {
+              gte: new Date(txDate.getTime() - 24 * 60 * 60 * 1000),
+              lte: new Date(txDate.getTime() + 24 * 60 * 60 * 1000),
+            },
+          },
+        ],
       },
       select: {
         id: true,

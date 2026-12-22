@@ -11,6 +11,21 @@ export interface PluggySyncSummary {
   assetsUpserted: number;
 }
 
+const SHORTCUT_RECONCILE_WINDOW_MS = 72 * 60 * 60 * 1000;
+
+const GENERIC_SHORTCUT_DESC_REGEX =
+  /^(compra n[aã]o especificada|sua conta final\b.*|pix (enviado|recebido)|ita[uú]|inter|flash|caixa|revolut|nomad)$/i;
+
+function isShortcutRawDescription(raw: string): boolean {
+  return raw.startsWith("[") && raw.includes(" • ");
+}
+
+function isGenericShortcutDescription(desc: string): boolean {
+  const normalized = desc.trim();
+  if (!normalized) return true;
+  return GENERIC_SHORTCUT_DESC_REGEX.test(normalized);
+}
+
 function mapPluggyAccountType(type: string): AccountType {
   return type === "CREDIT" ? AccountType.CREDIT_CARD : AccountType.CHECKING;
 }
@@ -211,31 +226,113 @@ export async function syncPluggy(): Promise<PluggySyncSummary> {
           counterparts,
         );
 
-        await prisma.transaction.upsert({
-          where: { externalId: `pluggy-tx-${tx.id}` },
-          update: {
-            accountId: accountRecord.id,
-            date: txDate,
-            amount: absAmount.toFixed(2),
-            type: txType,
-            rawDescription: rawDesc,
-          },
-          create: {
-            externalId: `pluggy-tx-${tx.id}`,
-            accountId: accountRecord.id,
-            date: txDate,
-            amount: absAmount.toFixed(2),
-            type: txType,
-            category: classified.category,
-            description: cleanDesc,
-            rawDescription: rawDesc,
-            explanation: classified.explanation,
-            isRecurring: classified.isRecurring,
-            recurrenceType: classified.recurrenceType,
-            isInternalTransfer: classified.isInternalTransfer,
-            ruleId: classified.ruleId,
-          },
+        const pluggyExternalId = `pluggy-tx-${tx.id}`;
+        const existingByExternalId = await prisma.transaction.findUnique({
+          where: { externalId: pluggyExternalId },
+          select: { id: true },
         });
+
+        if (existingByExternalId) {
+          await prisma.transaction.update({
+            where: { id: existingByExternalId.id },
+            data: {
+              accountId: accountRecord.id,
+              date: txDate,
+              amount: absAmount.toFixed(2),
+              type: txType,
+              rawDescription: rawDesc,
+            },
+          });
+        } else {
+          const reconcileStart = new Date(
+            txDate.getTime() - SHORTCUT_RECONCILE_WINDOW_MS,
+          );
+          const reconcileEnd = new Date(
+            txDate.getTime() + SHORTCUT_RECONCILE_WINDOW_MS,
+          );
+
+          const shortcutCandidates = await prisma.transaction.findMany({
+            where: {
+              externalId: null,
+              type: txType,
+              amount: absAmount.toFixed(2),
+              account: {
+                institution: {
+                  equals: institution,
+                  mode: "insensitive",
+                },
+              },
+              date: { gte: reconcileStart, lte: reconcileEnd },
+              rawDescription: { startsWith: "[" },
+            },
+            select: {
+              id: true,
+              date: true,
+              category: true,
+              description: true,
+              rawDescription: true,
+            },
+          });
+
+          const matchingCandidate = shortcutCandidates
+            .filter((c) => isShortcutRawDescription(c.rawDescription))
+            .sort(
+              (a, b) =>
+                Math.abs(a.date.getTime() - txDate.getTime()) -
+                Math.abs(b.date.getTime() - txDate.getTime()),
+            )[0];
+
+          if (matchingCandidate) {
+            const hasGenericDesc = isGenericShortcutDescription(
+              matchingCandidate.description,
+            );
+            const shouldUpgradeMetadata =
+              hasGenericDesc ||
+              matchingCandidate.category === "Outros" ||
+              matchingCandidate.category === "Transferência";
+
+            await prisma.transaction.update({
+              where: { id: matchingCandidate.id },
+              data: {
+                externalId: pluggyExternalId,
+                accountId: accountRecord.id,
+                date: txDate,
+                amount: absAmount.toFixed(2),
+                type: txType,
+                rawDescription: rawDesc,
+                ...(hasGenericDesc ? { description: cleanDesc } : {}),
+                ...(shouldUpgradeMetadata
+                  ? {
+                      category: classified.category,
+                      explanation: classified.explanation,
+                      isRecurring: classified.isRecurring,
+                      recurrenceType: classified.recurrenceType,
+                      isInternalTransfer: classified.isInternalTransfer,
+                      ruleId: classified.ruleId,
+                    }
+                  : {}),
+              },
+            });
+          } else {
+            await prisma.transaction.create({
+              data: {
+                externalId: pluggyExternalId,
+                accountId: accountRecord.id,
+                date: txDate,
+                amount: absAmount.toFixed(2),
+                type: txType,
+                category: classified.category,
+                description: cleanDesc,
+                rawDescription: rawDesc,
+                explanation: classified.explanation,
+                isRecurring: classified.isRecurring,
+                recurrenceType: classified.recurrenceType,
+                isInternalTransfer: classified.isInternalTransfer,
+                ruleId: classified.ruleId,
+              },
+            });
+          }
+        }
         transactionsUpserted += 1;
       }
     }
