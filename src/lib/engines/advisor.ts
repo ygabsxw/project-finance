@@ -1,5 +1,5 @@
 import { AccountType, AssetClass, TransactionType } from "@prisma/client";
-import { toNumber, type NumericLike } from "@/lib/engines/classifier";
+import { inBrl, toNumber, type NumericLike } from "@/lib/money";
 import type { AllMarketIndicators } from "@/lib/integrations/macro-onchain";
 
 export type RecommendationType =
@@ -12,7 +12,7 @@ export type RecommendationType =
 
 export type RecommendationSeverity = "critical" | "warning" | "info" | "success";
 
-export type EmergencyFundStatus = "CRITICAL" | "BUILDING" | "ADEQUATE";
+export type EmergencyFundStatus = "INSUFFICIENT" | "CRITICAL" | "BUILDING" | "ADEQUATE";
 
 export interface Recommendation {
   id: string;
@@ -70,6 +70,9 @@ export interface AdvisorInput {
   transactions: AdvisorTransactionInput[];
   usdBrlRate: number;
   referenceDate?: Date;
+  incomplete?: boolean;
+  obligationsBrl?: number;
+  committedBrl?: number;
   indicators?: AllMarketIndicators | null;
 }
 
@@ -84,7 +87,7 @@ export interface AllocationBreakdownItem {
 export interface EmergencyFundSummary {
   liquidReserveBrl: number;
   monthlyAverageExpensesBrl: number;
-  monthsCovered: number;
+  monthsCovered: number | null;
   status: EmergencyFundStatus;
 }
 
@@ -114,10 +117,7 @@ const SEVERITY_RANK: Record<RecommendationSeverity, number> = {
 };
 
 function convertToBrl(amount: number, currency: string, usdBrlRate: number): number {
-  if (currency.toUpperCase() === "USD") {
-    return amount * usdBrlRate;
-  }
-  return amount;
+  return inBrl(amount, currency, usdBrlRate) ?? 0;
 }
 
 function formatBrl(value: number): string {
@@ -183,7 +183,10 @@ function computeMonthlyAverageExpenses(
  */
 export function generateRecommendations(input: AdvisorInput): AdvisorOutput {
   const referenceDate = input.referenceDate ?? new Date();
-  const usdBrlRate = input.usdBrlRate > 0 ? input.usdBrlRate : 5.7;
+  const { usdBrlRate } = input;
+  const incomplete = input.incomplete || [...input.accounts, ...input.assets].some(
+    item => inBrl(1, item.currency, usdBrlRate) === null,
+  );
   const recommendations: Recommendation[] = [];
 
   // 1. Checking cash and portfolio value by AssetClass
@@ -280,22 +283,22 @@ export function generateRecommendations(input: AdvisorInput): AdvisorOutput {
     input.transactions,
     referenceDate,
   );
-  const liquidReserveBrl = liquidAssetsBrl + checkingTotalBrl;
+  const liquidReserveBrl = Math.max(0, liquidAssetsBrl + checkingTotalBrl - (input.obligationsBrl ?? 0) - (input.committedBrl ?? 0));
   const monthsCovered =
-    monthlyAverageExpensesBrl > 0
+    !incomplete && monthlyAverageExpensesBrl > 0
       ? liquidReserveBrl / monthlyAverageExpensesBrl
-      : liquidReserveBrl > 0
-        ? 12
-        : 0;
+      : null;
 
   const emergencyStatus: EmergencyFundStatus =
-    monthsCovered < 3
+    monthsCovered === null ? "INSUFFICIENT" : monthsCovered < 3
       ? "CRITICAL"
       : monthsCovered < 6
         ? "BUILDING"
         : "ADEQUATE";
 
-  if (emergencyStatus === "CRITICAL") {
+  if (monthsCovered === null) {
+    recommendations.length = 0;
+  } else if (emergencyStatus === "CRITICAL") {
     recommendations.push({
       id: "emergency-fund-critical",
       type: "EMERGENCY_FUND",
@@ -329,7 +332,7 @@ export function generateRecommendations(input: AdvisorInput): AdvisorOutput {
 
   // 3. Idle cash alert (> 1.5x average monthly expenses)
   const idleCashThreshold = 1.5 * monthlyAverageExpensesBrl;
-  if (monthlyAverageExpensesBrl > 0 && checkingTotalBrl > idleCashThreshold) {
+  if (monthsCovered !== null && checkingTotalBrl > idleCashThreshold && !input.obligationsBrl && !input.committedBrl) {
     const excessCash = checkingTotalBrl - idleCashThreshold;
     recommendations.push({
       id: "idle-cash-alert",
@@ -380,7 +383,7 @@ export function generateRecommendations(input: AdvisorInput): AdvisorOutput {
         title: `Orçamento estourado em ${limit.category}`,
         description: `Gasto atual de ${formatBrl(spent)} atingiu ${usagePct.toFixed(0)}% do teto mensal de ${formatBrl(monthlyLimit)}.`,
         actionLabel: "Revisar gastos",
-        actionHref: "/transacoes",
+        actionHref: `/transacoes?personal=1&type=EXPENSE&month=${currentMonthKey}&category=${encodeURIComponent(limit.category)}`,
       });
     } else if (usageRatio >= 0.8) {
       recommendations.push({
@@ -390,7 +393,7 @@ export function generateRecommendations(input: AdvisorInput): AdvisorOutput {
         title: `Atenção ao orçamento de ${limit.category}`,
         description: `Você já utilizou ${usagePct.toFixed(0)}% (${formatBrl(spent)}) do limite mensal de ${formatBrl(monthlyLimit)}.`,
         actionLabel: "Ver transações",
-        actionHref: "/transacoes",
+        actionHref: `/transacoes?personal=1&type=EXPENSE&month=${currentMonthKey}&category=${encodeURIComponent(limit.category)}`,
       });
     }
   }
@@ -471,6 +474,7 @@ export function generateRecommendations(input: AdvisorInput): AdvisorOutput {
     }
   }
 
+  if (incomplete || monthsCovered === null) recommendations.length = 0;
   recommendations.sort(
     (a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity],
   );

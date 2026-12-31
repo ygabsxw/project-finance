@@ -1,19 +1,20 @@
-import { AccountType, AssetClass, type NetWorthSnapshot } from "@prisma/client";
+import type { AccountOwnership, AccountType, AssetClass } from "@prisma/client";
 import { z } from "zod";
-import { toNumber, type NumericLike } from "@/lib/engines/classifier";
+import { rateReference } from "@/lib/ledger";
+import { decimal, inBrl, money, toNumber, type NumericLike } from "@/lib/money";
 import { prisma } from "@/lib/prisma";
 
-const DEFAULT_USD_BRL_FALLBACK = 5.7;
-
-const snapshotOptionsSchema = z.object({
+const optionsSchema = z.object({
   date: z.date().optional(),
   usdBrlRate: z.number().positive().finite().optional(),
+  fxDate: z.date().optional(),
 });
 
 export interface SnapshotAccountInput {
   type: AccountType;
   balance: NumericLike;
   currency: string;
+  ownership?: AccountOwnership;
 }
 
 export interface SnapshotAssetInput {
@@ -21,175 +22,71 @@ export interface SnapshotAssetInput {
   quantity: NumericLike;
   currentPrice: NumericLike;
   currency: string;
+  closedAt?: Date | null;
 }
 
-export interface NetWorthBreakdown {
-  totalBrl: number;
-  totalUsd: number;
-  cashBrl: number;
-  fixedIncomeBrl: number;
-  equitiesBrl: number;
-  cryptoBrl: number;
-  usdBrlRate: number;
+export function normalizeToUtcMidnight(date = new Date()) {
+  return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
 }
 
-/**
- * Normalizes any Date to 00:00:00.000 UTC of that calendar day for idempotent snapshots.
- */
-export function normalizeToUtcMidnight(date: Date = new Date()): Date {
-  return new Date(
-    Date.UTC(
-      date.getUTCFullYear(),
-      date.getUTCMonth(),
-      date.getUTCDate(),
-      0,
-      0,
-      0,
-      0,
-    ),
-  );
-}
-
-function toBrl(amount: number, currency: string, usdBrlRate: number): number {
-  if (currency.toUpperCase() === "USD") {
-    return amount * usdBrlRate;
-  }
-  return amount;
-}
-
-function round2(value: number): number {
-  return Math.round((value + Number.EPSILON) * 100) / 100;
-}
-
-/**
- * Pure calculation of net worth breakdown in BRL and USD from accounts and assets.
- */
+// Only checking balances are cash. Brokerage and wallet totals overlap custody.
+// Credit card balances are amounts owed (positive) or credits (negative).
 export function computeNetWorthBreakdown(
   accounts: SnapshotAccountInput[],
   assets: SnapshotAssetInput[],
-  usdBrlRate: number,
-): NetWorthBreakdown {
-  const safeRate = usdBrlRate > 0 ? usdBrlRate : DEFAULT_USD_BRL_FALLBACK;
-
-  let cashBrl = 0;
-  let fixedIncomeBrl = 0;
-  let equitiesBrl = 0;
-  let cryptoBrl = 0;
-
+  usdBrlRate: number | null,
+) {
+  const totals = {cashBrl: 0, fixedIncomeBrl: 0, equitiesBrl: 0, cryptoBrl: 0, liabilitiesBrl: 0};
+  let complete = true;
+  let checkingBrl = 0;
+  let cardCreditBrl = 0;
   for (const account of accounts) {
-    if (account.type === AccountType.CHECKING) {
-      const balanceBrl = toBrl(
-        Math.max(0, toNumber(account.balance)),
-        account.currency,
-        safeRate,
-      );
-      cashBrl += balanceBrl;
+    if (account.ownership && account.ownership !== "PERSONAL") continue;
+    if (account.type !== "CHECKING" && account.type !== "CREDIT_CARD") continue;
+    const value = inBrl(account.balance, account.currency, usdBrlRate);
+    if (value === null) { complete = false; continue; }
+    if (account.type === "CHECKING") {
+      checkingBrl += value;
+      totals.cashBrl += Math.max(0, value);
+      totals.liabilitiesBrl += Math.max(0, -value);
+    } else {
+      totals.liabilitiesBrl += Math.max(0, value);
+      cardCreditBrl += Math.max(0, -value);
     }
   }
 
   for (const asset of assets) {
-    const rawValue = toNumber(asset.quantity) * toNumber(asset.currentPrice);
-    const valueBrl = Math.max(0, toBrl(rawValue, asset.currency, safeRate));
-
-    switch (asset.assetClass) {
-      case AssetClass.CASH:
-        cashBrl += valueBrl;
-        break;
-      case AssetClass.FIXED_INCOME:
-        fixedIncomeBrl += valueBrl;
-        break;
-      case AssetClass.BR_STOCK:
-      case AssetClass.FII:
-      case AssetClass.US_STOCK:
-        equitiesBrl += valueBrl;
-        break;
-      case AssetClass.CRYPTO:
-        cryptoBrl += valueBrl;
-        break;
-    }
+    if (asset.closedAt || toNumber(asset.quantity) === 0) continue;
+    const value = inBrl(decimal(asset.quantity).times(asset.currentPrice.toString()), asset.currency, usdBrlRate);
+    if (value === null || toNumber(asset.currentPrice) <= 0 || value < 0) { complete = false; continue; }
+    const key = asset.assetClass === "CASH" ? "cashBrl"
+      : asset.assetClass === "CRYPTO" ? "cryptoBrl"
+      : asset.assetClass === "FIXED_INCOME" ? "fixedIncomeBrl" : "equitiesBrl";
+    totals[key] += value;
   }
-
-  const roundedCash = round2(cashBrl);
-  const roundedFixed = round2(fixedIncomeBrl);
-  const roundedEquities = round2(equitiesBrl);
-  const roundedCrypto = round2(cryptoBrl);
-  const totalBrl = round2(
-    roundedCash + roundedFixed + roundedEquities + roundedCrypto,
-  );
-  const totalUsd = round2(totalBrl / safeRate);
-
-  return {
-    totalBrl,
-    totalUsd,
-    cashBrl: roundedCash,
-    fixedIncomeBrl: roundedFixed,
-    equitiesBrl: roundedEquities,
-    cryptoBrl: roundedCrypto,
-    usdBrlRate: Number(safeRate.toFixed(4)),
-  };
+  for (const key of Object.keys(totals) as (keyof typeof totals)[]) totals[key] = money(totals[key]);
+  const grossBrl = money(totals.cashBrl + totals.fixedIncomeBrl + totals.equitiesBrl + totals.cryptoBrl + cardCreditBrl);
+  const totalBrl = money(grossBrl - totals.liabilitiesBrl);
+  const rate = usdBrlRate && usdBrlRate > 0 ? usdBrlRate : null;
+  return { ...totals, checkingBrl: money(checkingBrl), grossBrl, totalBrl, complete,
+    totalUsd: rate ? money(totalBrl / rate) : null, usdBrlRate: rate };
 }
 
-/**
- * Computes and upserts the NetWorthSnapshot for the normalized UTC day.
- * Safe to invoke repeatedly during manual or scheduled syncs.
- */
-export async function upsertDailyNetWorthSnapshot(options?: {
-  date?: Date;
-  usdBrlRate?: number;
-}): Promise<NetWorthSnapshot> {
-  const parsed = snapshotOptionsSchema.parse(options ?? {});
-  const snapshotDate = normalizeToUtcMidnight(parsed.date ?? new Date());
+export type NetWorthBreakdown = ReturnType<typeof computeNetWorthBreakdown>;
 
-  const [accounts, assets, latestSnapshot] = await Promise.all([
-    prisma.account.findMany({
-      select: {
-        type: true,
-        balance: true,
-        currency: true,
-      },
-    }),
-    prisma.asset.findMany({
-      select: {
-        assetClass: true,
-        quantity: true,
-        currentPrice: true,
-        currency: true,
-      },
-    }),
-    parsed.usdBrlRate
-      ? Promise.resolve(null)
-      : prisma.netWorthSnapshot.findFirst({
-          orderBy: { date: "desc" },
-          select: { usdBrlRate: true },
-        }),
-  ]);
-
-  const effectiveRate =
-    parsed.usdBrlRate ??
-    (latestSnapshot ? toNumber(latestSnapshot.usdBrlRate) : DEFAULT_USD_BRL_FALLBACK);
-
-  const breakdown = computeNetWorthBreakdown(accounts, assets, effectiveRate);
-
-  return prisma.netWorthSnapshot.upsert({
-    where: { date: snapshotDate },
-    update: {
-      totalBrl: breakdown.totalBrl.toFixed(2),
-      totalUsd: breakdown.totalUsd.toFixed(2),
-      cashBrl: breakdown.cashBrl.toFixed(2),
-      fixedIncomeBrl: breakdown.fixedIncomeBrl.toFixed(2),
-      equitiesBrl: breakdown.equitiesBrl.toFixed(2),
-      cryptoBrl: breakdown.cryptoBrl.toFixed(2),
-      usdBrlRate: breakdown.usdBrlRate.toFixed(4),
-    },
-    create: {
-      date: snapshotDate,
-      totalBrl: breakdown.totalBrl.toFixed(2),
-      totalUsd: breakdown.totalUsd.toFixed(2),
-      cashBrl: breakdown.cashBrl.toFixed(2),
-      fixedIncomeBrl: breakdown.fixedIncomeBrl.toFixed(2),
-      equitiesBrl: breakdown.equitiesBrl.toFixed(2),
-      cryptoBrl: breakdown.cryptoBrl.toFixed(2),
-      usdBrlRate: breakdown.usdBrlRate.toFixed(4),
-    },
+export async function upsertDailyNetWorthSnapshot(options?: z.input<typeof optionsSchema>) {
+  const { date = new Date(), usdBrlRate, fxDate } = optionsSchema.parse(options ?? {});
+  const day = normalizeToUtcMidnight(date);
+  const ref = usdBrlRate ? { rate: usdBrlRate, date: fxDate ?? date } : await rateReference(date);
+  const valid = ref && ref.date <= date && +date - +ref.date < 4 * 86400000 ? ref : null;
+  return prisma.$transaction(async db => {
+    await db.$executeRaw`SELECT pg_advisory_xact_lock(9823401)`;
+    const accounts = await db.account.findMany({where:{ownership:"PERSONAL"}});
+    const assets = await db.asset.findMany({where:{closedAt:null,quantity:{gt:0}}});
+    const {complete, checkingBrl, ...totals} = computeNetWorthBreakdown(accounts, assets, valid?.rate ?? null);
+    if (!complete) throw new Error("Snapshot pendente por falta de cotação ou câmbio.");
+    const positions = assets.map(a => ({ id:a.id, quantity:a.quantity.toString(), price:a.currentPrice.toString(), currency:a.currency }));
+    const data = {...totals, positions: {checkingBrl, assets: positions}, quality:"NET", fxDate:valid?.date ?? null};
+    return db.netWorthSnapshot.upsert({where:{date:day},create:{date:day,...data},update:data});
   });
 }

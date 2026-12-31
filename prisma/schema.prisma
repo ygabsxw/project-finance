@@ -52,22 +52,23 @@ enum GoalCategory {
 }
 
 model Account {
-  id               String           @id @default(cuid())
-  externalId       String?          @unique
-  name             String
-  institution      String
-  type             AccountType
-  ownership        AccountOwnership @default(PERSONAL)
-  monthlyAllowance Decimal?         @db.Decimal(14, 2)
-  balance          Decimal          @db.Decimal(14, 2)
-  creditLimit      Decimal?         @db.Decimal(14, 2)
-  closingDay       Int?
-  dueDay           Int?
-  currency         String           @default("BRL")
-  lastSyncAt       DateTime?
-  transactions     Transaction[]
-  createdAt        DateTime         @default(now())
-  updatedAt        DateTime         @updatedAt
+  id                String           @id @default(cuid())
+  externalId        String?          @unique
+  name              String
+  institution       String
+  type              AccountType
+  ownership         AccountOwnership @default(PERSONAL)
+  monthlyAllowance  Decimal?         @db.Decimal(14, 2)
+  balance           Decimal          @db.Decimal(14, 2)
+  creditLimit       Decimal?         @db.Decimal(14, 2)
+  closingDay        Int?
+  dueDay            Int?
+  currency          String           @default("BRL")
+  balanceObservedAt DateTime?
+  lastSyncAt        DateTime?
+  transactions      Transaction[]
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
 }
 
 model Transaction {
@@ -80,6 +81,19 @@ model Transaction {
   type               TransactionType
   category           String
   description        String
+  source             String              @default("LEGACY")
+  originalAmount     Decimal?            @db.Decimal(14, 2)
+  originalCurrency   String?
+  settledAmount      Decimal?            @db.Decimal(14, 2)
+  accountCurrency    String?
+  fxRate             Decimal?            @db.Decimal(20, 10)
+  fxSource           String?
+  fxDate             DateTime?
+  reconciliation     String              @default("CONFIRMED")
+  matchedId          String?             @unique
+  matchedAt          DateTime?
+  reviewDismissedAt  DateTime?
+  manualFields       String[]            @default([])
   rawDescription     String
   explanation        String
   isRecurring        Boolean             @default(false)
@@ -90,6 +104,8 @@ model Transaction {
   createdAt          DateTime            @default(now())
   updatedAt          DateTime            @updatedAt
 
+  @@index([accountId, date, type, amount])
+  @@index([source, reconciliation, date])
   @@index([date])
   @@index([category])
   @@index([accountId])
@@ -123,6 +139,11 @@ model Asset {
   assetClass   AssetClass
   institution  String
   quantity     Decimal         @db.Decimal(18, 8)
+  sourceItemId String?
+  costCurrency String?
+  costKnown    Boolean         @default(false)
+  closedAt     DateTime?
+  priceAt      DateTime?
   averagePrice Decimal         @db.Decimal(14, 4)
   currentPrice Decimal         @db.Decimal(14, 4)
   currency     String          @default("BRL")
@@ -144,15 +165,20 @@ model BudgetLimit {
 }
 
 model NetWorthSnapshot {
-  id             String   @id @default(cuid())
-  date           DateTime @unique
-  totalBrl       Decimal  @db.Decimal(14, 2)
-  totalUsd       Decimal  @db.Decimal(14, 2)
-  cashBrl        Decimal  @db.Decimal(14, 2)
-  fixedIncomeBrl Decimal  @db.Decimal(14, 2)
-  equitiesBrl    Decimal  @db.Decimal(14, 2)
-  cryptoBrl      Decimal  @db.Decimal(14, 2)
-  usdBrlRate     Decimal  @db.Decimal(10, 4)
+  id             String    @id @default(cuid())
+  date           DateTime  @unique
+  totalBrl       Decimal   @db.Decimal(14, 2)
+  totalUsd       Decimal?  @db.Decimal(14, 2)
+  cashBrl        Decimal   @db.Decimal(14, 2)
+  fixedIncomeBrl Decimal   @db.Decimal(14, 2)
+  equitiesBrl    Decimal   @db.Decimal(14, 2)
+  cryptoBrl      Decimal   @db.Decimal(14, 2)
+  grossBrl       Decimal?  @db.Decimal(14, 2)
+  liabilitiesBrl Decimal?  @db.Decimal(14, 2)
+  quality        String    @default("LEGACY")
+  fxDate         DateTime?
+  positions      Json?
+  usdBrlRate     Decimal?  @db.Decimal(10, 4)
 }
 
 model MonthlyInsight {
@@ -176,20 +202,21 @@ model MarketIndicatorCache {
 }
 
 model FinancialGoal {
-  id                      String          @id @default(cuid())
+  id                      String             @id @default(cuid())
   name                    String
-  category                GoalCategory    @default(CUSTOM)
-  targetAmount            Decimal         @db.Decimal(14, 2)
-  downPaymentPct          Decimal?        @db.Decimal(5, 2)
-  manualSavedAmount       Decimal         @default(0) @db.Decimal(14, 2)
-  monthlyContributionPlan Decimal?        @db.Decimal(14, 2)
-  currency                String          @default("BRL")
+  category                GoalCategory       @default(CUSTOM)
+  targetAmount            Decimal            @db.Decimal(14, 2)
+  downPaymentPct          Decimal?           @db.Decimal(5, 2)
+  manualSavedAmount       Decimal            @default(0) @db.Decimal(14, 2)
+  monthlyContributionPlan Decimal?           @db.Decimal(14, 2)
+  currency                String             @default("BRL")
   targetDate              DateTime
-  adjustForInflation      Boolean         @default(false)
+  adjustForInflation      Boolean            @default(false)
   notes                   String?
   assetLinks              GoalAssetLink[]
-  createdAt               DateTime        @default(now())
-  updatedAt               DateTime        @updatedAt
+  contributions           GoalContribution[]
+  createdAt               DateTime           @default(now())
+  updatedAt               DateTime           @updatedAt
 
   @@index([targetDate])
 }
@@ -204,4 +231,50 @@ model GoalAssetLink {
 
   @@unique([goalId, assetId])
   @@index([assetId])
+}
+
+model GoalContribution {
+  id        String        @id
+  goalId    String
+  goal      FinancialGoal @relation(fields: [goalId], references: [id], onDelete: Cascade)
+  amount    Decimal       @db.Decimal(14, 2)
+  createdAt DateTime      @default(now())
+
+  @@index([goalId])
+}
+
+model SyncRun {
+  id         String    @id @default(cuid())
+  startedAt  DateTime  @default(now())
+  finishedAt DateTime?
+  state      String
+  stages     Json
+
+  @@index([startedAt])
+}
+
+model SyncLease {
+  id        String   @id
+  owner     String
+  expiresAt DateTime
+}
+
+model RuleApplication {
+  id         String    @id @default(cuid())
+  ruleId     String?
+  createdAt  DateTime  @default(now())
+  revertedAt DateTime?
+  changes    Json
+}
+
+model MonthlyClose {
+  id          String   @id @default(cuid())
+  month       String
+  version     Int
+  createdAt   DateTime @default(now())
+  detail      Json
+  fingerprint String
+  final       Boolean
+
+  @@unique([month, version])
 }

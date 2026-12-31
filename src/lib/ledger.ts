@@ -1,0 +1,46 @@
+import type { Prisma } from "@prisma/client";
+import { bookedBrl, competence, internalCategories, monthKey, monthStart, toNumber } from "./money";
+import { prisma } from "./prisma";
+
+export async function rateReference(at = new Date()) {
+  const snap = await prisma.netWorthSnapshot.findFirst({
+    where: { date: { lte: at }, fxDate: { lte: at }, usdBrlRate: { gt: 0 } },
+    orderBy: [{ fxDate: "desc" }, { date: "desc" }],
+    select: { fxDate: true, usdBrlRate: true },
+  });
+  return snap?.usdBrlRate && snap.fxDate ? { rate: toNumber(snap.usdBrlRate), date: snap.fxDate } : null;
+}
+
+export async function currentRate() {
+  const ref = await rateReference();
+  return ref && Date.now() - ref.date.getTime() < 4 * 86400000 ? ref.rate : null;
+}
+
+export const flowWhere = {
+  isInternalTransfer: false, category: { notIn: internalCategories },
+  reconciliation: { in: ["CONFIRMED", "PENDING"] },
+} satisfies Prisma.TransactionWhereInput;
+
+export async function ledger(from: Date, until: Date, personal = true) {
+  const transactions = await prisma.transaction.findMany({
+    where: {
+      ...flowWhere, ...(personal ? {account: {ownership: "PERSONAL"}} : {}),
+      date: {gte: monthStart(from, -1), lt: until},
+    },
+    include: {account: true}, orderBy: [{date: "desc"}, {id:"asc"}],
+  });
+  let pending = 0;
+  const rows = transactions.flatMap(tx => {
+    const effectiveDate = competence(tx.date, tx.type, tx.category, tx.account.ownership);
+    if (effectiveDate < from || effectiveDate >= until) return [];
+    const amountBrl = bookedBrl(tx);
+    if (amountBrl === null || tx.reconciliation !== "CONFIRMED") {
+      pending++;
+      return [];
+    }
+    return [{ ...tx, amountBrl, effectiveDate, period: monthKey(effectiveDate) }];
+  });
+  return { rows, pending };
+}
+
+export const personalLedger = (from: Date, until: Date) => ledger(from, until);

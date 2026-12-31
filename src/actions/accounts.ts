@@ -48,7 +48,7 @@ export async function upsertManualAccountAction(input: unknown) {
 
   if (data.id) {
     await prisma.account.update({
-      where: { id: data.id },
+      where: { id: data.id, AND: {externalId: null, currency: data.currency, type: data.type} },
       data: {
         name: data.name,
         institution: data.institution,
@@ -59,7 +59,7 @@ export async function upsertManualAccountAction(input: unknown) {
         ...(data.monthlyAllowance !== undefined
           ? { monthlyAllowance: allowanceStr ?? null }
           : {}),
-        lastSyncAt: new Date(),
+        balanceObservedAt: new Date(),
       },
     });
   } else {
@@ -72,15 +72,15 @@ export async function upsertManualAccountAction(input: unknown) {
         currency: data.currency,
         ownership: data.ownership ?? AccountOwnership.PERSONAL,
         monthlyAllowance: allowanceStr ?? null,
-        lastSyncAt: new Date(),
+        balanceObservedAt: new Date(),
       },
     });
   }
 
-  await upsertDailyNetWorthSnapshot();
+  const snapshotPending = await upsertDailyNetWorthSnapshot().then(() => false, () => true);
   revalidatePath("/", "layout");
 
-  return { ok: true };
+  return { ok: true, snapshotPending };
 }
 
 /**
