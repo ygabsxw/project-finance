@@ -405,11 +405,13 @@ export function TransactionsView({
           priority: 90,
           applyRetroactively: ruleApplyRetro,
         });
-        setRuleFeedback(
-          `Regra criada! ${result.updatedCount} transação(ões) atualizada(s).`,
-        );
         setRuleSourceTx(null);
-        router.refresh();
+        if (result.preview) {
+          router.push(`/revisao?regra=${encodeURIComponent(result.ruleId)}`);
+        } else {
+          setRuleFeedback("Regra criada.");
+          router.refresh();
+        }
       } catch (err) {
         setRuleFeedback(
           err instanceof Error ? err.message : "Erro ao criar regra.",
@@ -701,6 +703,16 @@ export function TransactionsView({
                 aria-label="Editar transação"
               >
                 <Pencil className="h-3.5 w-3.5" />
+              </Button>
+              <Button
+                type="button"
+                size="icon"
+                variant="ghost"
+                onClick={() => router.push(`/revisao?transferencia=${encodeURIComponent(tx.id)}`)}
+                title="Procurar a outra ponta de uma transferência"
+                aria-label="Revisar transferência"
+              >
+                <Link2 className="h-3.5 w-3.5" />
               </Button>
               <Button
                 type="button"
@@ -1481,7 +1493,7 @@ export function TransactionsView({
                 onChange={(e) => setRuleApplyRetro(e.target.checked)}
                 className="h-4 w-4 rounded border-input"
               />
-              Aplicar retroativamente às transações existentes
+              Revisar aplicação retroativa às transações existentes
             </label>
 
             <DialogFooter>

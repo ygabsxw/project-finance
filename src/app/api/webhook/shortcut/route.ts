@@ -1,14 +1,13 @@
-import { AccountType, TransactionType } from "@prisma/client";
+import { createHash, randomUUID } from "node:crypto";
+import { AccountOwnership, AccountType, TransactionType } from "@prisma/client";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { verifyBearerToken } from "@/lib/auth-guard";
 import { classifyTransaction } from "@/lib/engines/classifier";
-import { upsertDailyNetWorthSnapshot } from "@/lib/engines/snapshot";
 import { prisma } from "@/lib/prisma";
 
 export const dynamic = "force-dynamic";
 
-const DEDUP_WINDOW_MS = 3 * 60 * 1000;
 
 /**
  * Parses numeric values or localized currency strings (e.g. "R$ 1.250,90", "45,90", "45.90").
@@ -48,7 +47,10 @@ function parseCurrencyAmount(value: unknown): number {
 
 const shortcutWebhookSchema = z
   .object({
-    amount: z.unknown().optional(),
+    amount: z.union([z.number().finite(), z.string().trim().min(1).max(40)]).optional(),
+    eventId: z.string().trim().min(1).max(180).optional(),
+    accountId: z.string().trim().min(1).max(80).optional(),
+    currency: z.enum(["BRL", "USD"]).optional(),
     type: z.nativeEnum(TransactionType).optional(),
     description: z.string().trim().max(160).optional(),
     merchant: z.string().trim().max(160).optional(),
@@ -58,7 +60,7 @@ const shortcutWebhookSchema = z
     accountName: z.string().trim().max(80).optional(),
     accountType: z.nativeEnum(AccountType).optional(),
     category: z.string().trim().min(1).max(60).optional(),
-    date: z.string().datetime().optional(),
+    date: z.string().datetime({ offset: true }).optional(),
     notificationTitle: z.string().trim().max(200).optional(),
     notificationBody: z.string().trim().max(1000).optional(),
     notificationText: z.string().trim().max(1200).optional(),
@@ -435,7 +437,8 @@ export async function POST(request: Request) {
     const resolvedType: TransactionType =
       payload.type ?? notifDetails.detectedType ?? TransactionType.EXPENSE;
     const detectedCurrency =
-      detectCurrencyFromRawAmount(payload.amount) ?? notifDetails.currency;
+      payload.currency ?? detectCurrencyFromRawAmount(payload.amount) ??
+      (payload.amount === undefined ? notifDetails.currency : null);
 
     const spec = resolveAccountSpec(
       payload,
@@ -443,207 +446,154 @@ export async function POST(request: Request) {
       detectedCurrency,
     );
 
-    if (!spec) {
+    if (!spec && !payload.accountId) {
       return NextResponse.json(
-        {
-          ok: true,
-          ignored: true,
-          reason:
-            "Unrecognized institution in notification/payload; skipped to avoid false Itaú fallback.",
-        },
-        { status: 200 },
+        { error: "Informe a conta ou a instituição do lançamento." },
+        { status: 400 },
       );
     }
 
-    let account = await prisma.account.findFirst({
-      where: {
-        institution: {
-          equals: spec.institution,
-          mode: "insensitive",
-        },
-        name: {
-          equals: spec.accountName,
-          mode: "insensitive",
-        },
-      },
-    });
+    // The sender must reuse this identifier on retry. Equal amounts or timestamps
+    // never establish event identity. Legacy payloads are kept for review.
+    const externalId = payload.eventId ? `shortcut-${payload.eventId}` : null;
+    const selectedFields = {
+      id: true, category: true, description: true, explanation: true, isInternalTransfer: true,
+    } as const;
+    const result = await prisma.$transaction(async (db) => {
+      if (externalId) {
+        const existing = await db.transaction.findUnique({
+          where: { externalId },
+          select: { ...selectedFields, account: { select: { institution: true, name: true } } },
+        });
+        if (existing) {
+          const { account, ...transaction } = existing;
+          return { invalidAccount: false as const, account, transaction, deduplicated: true };
+        }
+      }
 
-    if (!account) {
-      account = await prisma.account.create({
-        data: {
-          name: spec.accountName,
-          institution: spec.institution,
-          type: spec.accountType,
-          balance:
-            notifDetails.remainingBalance !== null
-              ? notifDetails.remainingBalance.toFixed(2)
-              : "0.00",
-          currency: spec.currency,
-          lastSyncAt: new Date(),
-        },
+      const fallbackAccountId = spec
+        ? `shortcut-acc-${createHash("sha256").update(
+            [spec.institution, spec.accountName, spec.currency, spec.accountType].join("|").toLowerCase(),
+          ).digest("hex")}`
+        : null;
+      let account = payload.accountId
+        ? await db.account.findUnique({ where: { id: payload.accountId } })
+        : spec
+          ? await db.account.findFirst({
+              where: {
+                institution: { equals: spec.institution, mode: "insensitive" },
+                name: { equals: spec.accountName, mode: "insensitive" },
+                currency: spec.currency,
+                type: spec.accountType,
+              },
+              orderBy: [{ lastSyncAt: { sort: "desc", nulls: "last" } }, { id: "asc" }],
+            })
+          : null;
+
+      const observedBalance = notifDetails.remainingBalance;
+      if (!account && !payload.accountId && spec && fallbackAccountId) {
+        await db.account.createMany({
+          data: {
+            externalId: fallbackAccountId,
+            name: spec.accountName,
+            institution: spec.institution,
+            type: spec.accountType,
+            ownership: spec.institution === "Flash"
+              ? AccountOwnership.BENEFIT
+              : AccountOwnership.PERSONAL,
+            balance: "0.00",
+            currency: spec.currency,
+          },
+          skipDuplicates: true,
+        });
+        account = await db.account.findUnique({ where: { externalId: fallbackAccountId } });
+      }
+      if (!account) return { invalidAccount: true as const };
+
+      const activeRules = await db.classificationRule.findMany({
+        where: { isActive: true },
+        orderBy: [{ priority: "desc" }, { id: "asc" }],
       });
-    } else if (notifDetails.remainingBalance !== null) {
-      await prisma.account.update({
-        where: { id: account.id },
-        data: {
-          balance: notifDetails.remainingBalance.toFixed(2),
-          lastSyncAt: new Date(),
-        },
-      });
-    }
-
-    // Anti-duplication guard:
-    // 1) Prevents double logging when NFC + Notification fire together (same institution, ±3 min)
-    // 2) Prevents creating a duplicate when Pluggy already synced the official tx (same institution, ±24h)
-    const duplicate = await prisma.transaction.findFirst({
-      where: {
-        account: {
-          institution: {
-            equals: account.institution,
-            mode: "insensitive",
-          },
-        },
-        type: resolvedType,
-        amount: resolvedAmount.toFixed(2),
-        OR: [
-          {
-            date: {
-              gte: new Date(txDate.getTime() - DEDUP_WINDOW_MS),
-              lte: new Date(txDate.getTime() + DEDUP_WINDOW_MS),
-            },
-          },
-          {
-            externalId: { startsWith: "pluggy-tx-" },
-            date: {
-              gte: new Date(txDate.getTime() - 24 * 60 * 60 * 1000),
-              lte: new Date(txDate.getTime() + 24 * 60 * 60 * 1000),
-            },
-          },
-        ],
-      },
-      select: {
-        id: true,
-        category: true,
-        description: true,
-        explanation: true,
-        isInternalTransfer: true,
-      },
-    });
-
-    if (duplicate) {
-      return NextResponse.json(
+      const cleanDescription =
+        payload.description || payload.merchant || notifDetails.merchant || "Compra não especificada";
+      const methodTag =
+        payload.paymentMethod ||
+        (payload.notificationText || payload.notificationBody ? "Notificação" : payload.cardName ? "Apple Pay" : "Atalho");
+      const rawDescription = `[${methodTag} • ${account.name}] ${cleanDescription}`;
+      const currency = detectedCurrency ?? (payload.accountId ? account.currency : null);
+      const classified = classifyTransaction(
         {
-          ok: true,
-          deduplicated: true,
-          account: {
-            institution: account.institution,
-            name: account.name,
-          },
-          transaction: duplicate,
-        },
-        { status: 200 },
-      );
-    }
-
-    const activeRules = await prisma.classificationRule.findMany({
-      where: { isActive: true },
-      orderBy: { priority: "desc" },
-    });
-
-    const windowStart = new Date(txDate.getTime() - 24 * 60 * 60 * 1000);
-    const windowEnd = new Date(txDate.getTime() + 24 * 60 * 60 * 1000);
-
-    const counterparts = await prisma.transaction.findMany({
-      where: {
-        accountId: { not: account.id },
-        date: { gte: windowStart, lte: windowEnd },
-      },
-      select: {
-        accountId: true,
-        date: true,
-        amount: true,
-        type: true,
-      },
-    });
-
-    const rawMerchant =
-      payload.description?.trim() ||
-      payload.merchant?.trim() ||
-      notifDetails.merchant ||
-      "";
-    const isUnspecified = !rawMerchant;
-    const cleanDescription = isUnspecified
-      ? "Compra não especificada"
-      : rawMerchant;
-
-    const methodTag =
-      payload.paymentMethod?.trim() ||
-      (payload.notificationText || payload.notificationBody
-        ? "Notificação"
-        : payload.cardName
-          ? "Apple Pay"
-          : "Atalho");
-    const taggedRawDescription = `[${methodTag} • ${spec.accountName}] ${cleanDescription}`;
-
-    const classified = classifyTransaction(
-      {
-        accountId: account.id,
-        institution: account.institution,
-        date: txDate,
-        amount: resolvedAmount,
-        type: resolvedType,
-        description: cleanDescription,
-        rawDescription: taggedRawDescription,
-        suggestedCategory: spec.suggestedCategory,
-      },
-      activeRules,
-      counterparts,
-    );
-
-    const finalExplanation = isUnspecified
-      ? `Compra via ${methodTag} (${spec.accountName}) — clique em Especificar para detalhar o que foi`
-      : (payload.cardName || payload.appName) && !classified.ruleId
-        ? `Compra via ${methodTag} no ${spec.accountName}`
-        : classified.explanation;
-
-    const created = await prisma.transaction.create({
-      data: {
-        accountId: account.id,
-        date: txDate,
-        amount: resolvedAmount.toFixed(2),
-        type: resolvedType,
-        category: payload.category || classified.category,
-        description: cleanDescription,
-        rawDescription: taggedRawDescription,
-        explanation: finalExplanation,
-        isRecurring: classified.isRecurring,
-        recurrenceType: classified.recurrenceType,
-        isInternalTransfer: classified.isInternalTransfer,
-        ruleId: classified.ruleId,
-      },
-      select: {
-        id: true,
-        category: true,
-        description: true,
-        explanation: true,
-        isInternalTransfer: true,
-      },
-    });
-
-    await upsertDailyNetWorthSnapshot();
-
-    return NextResponse.json(
-      {
-        ok: true,
-        deduplicated: false,
-        account: {
+          accountId: account.id,
           institution: account.institution,
-          name: account.name,
+          date: txDate,
+          amount: resolvedAmount,
+          type: resolvedType,
+          description: cleanDescription,
+          rawDescription,
+          suggestedCategory: payload.category ?? spec?.suggestedCategory,
         },
-        transaction: created,
-      },
-      { status: 201 },
-    );
+        activeRules,
+      );
+
+      const isNative = currency !== null && currency === account.currency;
+      const amount = resolvedAmount.toFixed(2);
+      const id = randomUUID();
+      const inserted = await db.transaction.createMany({
+        data: {
+          ...classified,
+          id,
+          externalId,
+          accountId: account.id,
+          date: txDate,
+          amount,
+          originalAmount: amount,
+          originalCurrency: currency,
+          settledAmount: isNative ? amount : null,
+          accountCurrency: account.currency,
+          source: "SHORTCUT",
+          reconciliation: "PENDING",
+          type: resolvedType,
+          category: payload.category || classified.category,
+          manualFields: payload.category ? ["category"] : [],
+          description: cleanDescription,
+          rawDescription,
+        },
+        skipDuplicates: true,
+      });
+
+      // A concurrent retry observes the committed row after the unique check.
+      if (!inserted.count && externalId) {
+        const existing = await db.transaction.findUniqueOrThrow({
+          where: { externalId },
+          select: { ...selectedFields, account: { select: { institution: true, name: true } } },
+        });
+        const { account, ...transaction } = existing;
+        return { invalidAccount: false as const, account, transaction, deduplicated: true };
+      }
+
+      if (observedBalance !== null && isNative && account.externalId?.startsWith("shortcut-acc-")) {
+        await db.account.updateMany({
+          where: { id: account.id, OR: [{ balanceObservedAt: null }, { balanceObservedAt: { lt: txDate } }] },
+          data: { balance: observedBalance.toFixed(2), balanceObservedAt: txDate },
+        });
+      }
+
+      const transaction = await db.transaction.findUniqueOrThrow({ where: { id }, select: selectedFields });
+      return {
+        invalidAccount: false as const,
+        account: { institution: account.institution, name: account.name },
+        transaction,
+        deduplicated: false,
+      };
+    });
+
+    if (result.invalidAccount) {
+      return NextResponse.json({ error: "Conta não encontrada." }, { status: 400 });
+    }
+
+    return NextResponse.json({
+      ok: true, deduplicated: result.deduplicated, account: result.account, transaction: result.transaction,
+    }, { status: result.deduplicated ? 200 : 201 });
   } catch {
     return NextResponse.json(
       { error: "Failed to persist transaction" },
