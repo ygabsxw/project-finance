@@ -1,13 +1,13 @@
 import { createHmac } from "node:crypto";
-import { AccountType, AssetClass } from "@prisma/client";
+import { AccountType, AssetClass, Prisma } from "@prisma/client";
 import { z } from "zod";
-import { toNumber } from "@/lib/engines/classifier";
+import { readNumberedPages } from "@/lib/integrations/pagination";
 import { prisma } from "@/lib/prisma";
 
 const COINGECKO_TTL_MS = 10 * 60 * 1000;
 const cryptoPriceCache = new Map<
   string,
-  { usdPrice: number; expiresAt: number }
+  { usdPrice: number; observedAt: Date; expiresAt: number }
 >();
 
 const COINGECKO_IDS: Record<string, string> = {
@@ -37,85 +37,60 @@ const DISPLAY_NAMES: Record<string, string> = {
   USDC: "USD Coin",
 };
 
+const symbolSchema = z.string().regex(/^[A-Z0-9]{1,30}$/);
+const quantitySchema = z.string().regex(/^\d+(?:\.\d+)?$/)
+  .transform((value) => new Prisma.Decimal(value))
+  .refine((value) => value.lt(10_000_000_000));
 const binanceAccountSchema = z.object({
-  balances: z.array(
-    z.object({
-      asset: z.string(),
-      free: z.coerce.number(),
-      locked: z.coerce.number(),
-    }),
-  ),
+  balances: z.array(z.object({ asset: symbolSchema, free: quantitySchema, locked: quantitySchema })),
+  updateTime: z.number().positive().optional(),
 });
 
-const binanceEarnSchema = z.object({
-  rows: z
-    .array(
-      z.object({
-        asset: z.string(),
-        totalAmount: z.coerce.number(),
-      }),
-    )
-    .optional(),
-});
+const flexibleSchema = z.object({ productId: z.string().min(1), asset: symbolSchema, totalAmount: quantitySchema });
+const lockedSchema = z.object({ positionId: z.union([z.number().int(), z.string().min(1)]), asset: symbolSchema, amount: quantitySchema });
+const earnEnvelope = z.object({ total: z.number().int().nonnegative(), rows: z.unknown().array() });
 
 const coinGeckoPricesSchema = z.record(
   z.string(),
-  z.object({
-    usd: z.number().nonnegative().optional(),
-  }),
+  z.object({ usd: z.number().positive(), last_updated_at: z.number().int().positive() }),
 );
 
 function signBinanceQuery(query: string, apiSecret: string): string {
   return createHmac("sha256", apiSecret).update(query).digest("hex");
 }
 
-async function fetchBinanceSigned<T>(
+async function fetchBinanceSigned(
   path: string,
   apiKey: string,
   apiSecret: string,
-  schema: z.ZodType<T>,
-): Promise<T | null> {
-  const timestamp = Date.now();
-  const baseQuery = `timestamp=${timestamp}&recvWindow=10000`;
-  const signature = signBinanceQuery(baseQuery, apiSecret);
-  const url = `https://api.binance.com${path}?${baseQuery}&signature=${signature}`;
-
-  const response = await fetch(url, {
-    headers: {
-      "X-MBX-APIKEY": apiKey,
-    },
-    signal: AbortSignal.timeout(8000),
+  signal: AbortSignal,
+  params: Record<string, string> = {},
+): Promise<unknown> {
+  const serialized = new URLSearchParams({ ...params, timestamp: String(Date.now()), recvWindow: "10000" });
+  const signature = signBinanceQuery(serialized.toString(), apiSecret);
+  serialized.set("signature", signature);
+  const response = await fetch(`https://api.binance.com${path}?${serialized.toString()}`, {
+    headers: { "X-MBX-APIKEY": apiKey },
+    signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
+    redirect: "error",
   });
-
-  if (!response.ok) {
-    return null;
-  }
-
-  const json: unknown = await response.json();
-  const parsed = schema.safeParse(json);
-  return parsed.success ? parsed.data : null;
+  if (!response.ok) throw new Error("BINANCE_READ_FAILED");
+  return response.json();
 }
 
 /**
  * Fetches USD prices for crypto tickers via CoinGecko Public API with 10-min cache.
  */
-export async function fetchCoinGeckoUsdPrices(
-  symbols: string[],
-): Promise<Map<string, number>> {
-  const result = new Map<string, number>();
+async function fetchCoinGeckoQuotes(symbols: string[]) {
+  const result = new Map<string, { usdPrice: number; observedAt: Date }>();
   const missingIds = new Set<string>();
   const symbolToId = new Map<string, string>();
 
   for (const rawSym of symbols) {
     const sym = rawSym.trim().toUpperCase();
-    if (sym === "USDT" || sym === "USDC" || sym === "FDUSD") {
-      result.set(sym, 1);
-      continue;
-    }
-
     const cached = cryptoPriceCache.get(sym);
     if (cached && cached.expiresAt > Date.now()) {
-      result.set(sym, cached.usdPrice);
+      result.set(sym, cached);
       continue;
     }
 
@@ -132,7 +107,7 @@ export async function fetchCoinGeckoUsdPrices(
 
   try {
     const idsParam = Array.from(missingIds).join(",");
-    const url = `https://api.coingecko.com/api/v3/simple/price?ids=${encodeURIComponent(idsParam)}&vs_currencies=usd`;
+    const url = `https://api.coingecko.com/api/v3/simple/price?ids=${encodeURIComponent(idsParam)}&vs_currencies=usd&include_last_updated_at=true`;
     const response = await fetch(url, { signal: AbortSignal.timeout(8000) });
 
     if (response.ok) {
@@ -141,10 +116,15 @@ export async function fetchCoinGeckoUsdPrices(
       if (parsed.success) {
         const expiresAt = Date.now() + COINGECKO_TTL_MS;
         for (const [sym, geckoId] of symbolToId.entries()) {
-          const usd = parsed.data[geckoId]?.usd;
-          if (typeof usd === "number" && Number.isFinite(usd) && usd > 0) {
-            cryptoPriceCache.set(sym, { usdPrice: usd, expiresAt });
-            result.set(sym, usd);
+          const quote = parsed.data[geckoId];
+          if (quote && quote.last_updated_at * 1000 <= Date.now() + 60_000) {
+            const observed = {
+              usdPrice: quote.usd,
+              observedAt: new Date(quote.last_updated_at * 1000),
+              expiresAt,
+            };
+            cryptoPriceCache.set(sym, observed);
+            result.set(sym, observed);
           }
         }
       }
@@ -156,160 +136,195 @@ export async function fetchCoinGeckoUsdPrices(
   return result;
 }
 
-export interface CryptoSyncSummary {
-  binanceSkipped: boolean;
-  assetsSynced: number;
-  pricesUpdated: number;
+export async function fetchCoinGeckoUsdPrices(symbols: string[]): Promise<Map<string, number>> {
+  const quotes = await fetchCoinGeckoQuotes(symbols);
+  return new Map([...quotes].map(([symbol, quote]) => [symbol, quote.usdPrice]));
 }
 
-/**
- * Syncs Binance Spot & Simple Earn balances (when Read-Only API keys are configured)
- * and updates CoinGecko USD prices for all AssetClass.CRYPTO records.
- */
+export interface CryptoSyncSummary {
+  binanceSkipped: boolean;
+  binanceState: "DISABLED" | "SUCCESS" | "PARTIAL" | "FAILED";
+  observedAt?: string;
+  pages: number;
+  assetsSynced: number;
+  pricesUpdated: number;
+  missingPrices: number;
+  durationMs: number;
+}
+
+export async function readBinanceInventory(
+  read: (path: string, params?: Record<string, string>) => Promise<unknown>,
+) {
+  const size = 100;
+  function pageRead(path: string) {
+    return async (page: number) => {
+      const response = earnEnvelope.parse(await read(path, { current: String(page), size: String(size) }));
+      return { page, total: response.total, totalPages: Math.ceil(response.total / size), results: response.rows };
+    };
+  }
+
+  const [spot, flexible, locked] = await Promise.allSettled([
+    read("/api/v3/account").then((record) => binanceAccountSchema.parse(record)),
+    readNumberedPages(pageRead("/sapi/v1/simple-earn/flexible/position"), flexibleSchema, (row) => row.productId),
+    readNumberedPages(pageRead("/sapi/v1/simple-earn/locked/position"), lockedSchema, (row) => String(row.positionId)),
+  ]);
+  const pages = Number(spot.status === "fulfilled") +
+    (flexible.status === "fulfilled" ? flexible.value.pages : 0) +
+    (locked.status === "fulfilled" ? locked.value.pages : 0);
+
+  if (spot.status !== "fulfilled" || flexible.status !== "fulfilled" || locked.status !== "fulfilled") {
+    // A partial sum is not a replacement for an existing combined position.
+    return { complete: false as const, pages };
+  }
+
+  const balances = new Map<string, Prisma.Decimal>();
+  const add = (symbol: string, quantity: Prisma.Decimal) => {
+    if (quantity.gt(0)) balances.set(symbol, (balances.get(symbol) ?? new Prisma.Decimal(0)).plus(quantity));
+  };
+  for (const row of spot.value.balances) add(row.asset, row.free.plus(row.locked));
+  for (const row of flexible.value.records) add(row.asset, row.totalAmount);
+  for (const row of locked.value.records) add(row.asset, row.amount);
+  return { complete: true as const, pages, balances };
+}
+
+export async function closeMissingBinancePositions(
+  db: Prisma.TransactionClient,
+  inventory: Awaited<ReturnType<typeof readBinanceInventory>>,
+  observedAt: Date,
+) {
+  if (!inventory.complete) return 0;
+  const closed = await db.asset.updateMany({
+    where: {
+      externalId: {
+        startsWith: "binance-asset-",
+        notIn: [...inventory.balances.keys()].map((symbol) => `binance-asset-${symbol}`),
+      },
+      closedAt: null,
+    },
+    data: { quantity: 0, closedAt: observedAt },
+  });
+  return closed.count;
+}
+
 export async function syncBinanceAndCryptoPrices(): Promise<CryptoSyncSummary> {
+  const start = Date.now();
   const apiKey = process.env.BINANCE_API_KEY?.trim();
   const apiSecret = process.env.BINANCE_API_SECRET?.trim();
+  const deadline = AbortSignal.timeout(28_000);
+  const inventory = apiKey && apiSecret
+    ? await readBinanceInventory((path, params) => fetchBinanceSigned(path, apiKey, apiSecret, deadline, params))
+    : null;
+  const observedAt = new Date();
 
-  let binanceSkipped = true;
-  let assetsSynced = 0;
-
-  if (apiKey && apiSecret) {
-    const balancesMap = new Map<string, number>();
-
-    const spot = await fetchBinanceSigned(
-      "/api/v3/account",
-      apiKey,
-      apiSecret,
-      binanceAccountSchema,
-    );
-
-    if (spot) {
-      binanceSkipped = false;
-      for (const item of spot.balances) {
-        const total = item.free + item.locked;
-        if (total > 0.000001) {
-          const sym = item.asset.toUpperCase();
-          balancesMap.set(sym, (balancesMap.get(sym) ?? 0) + total);
-        }
-      }
-
-      const earn = await fetchBinanceSigned(
-        "/sapi/v1/simple-earn/flexible/position",
-        apiKey,
-        apiSecret,
-        binanceEarnSchema,
-      );
-
-      if (earn?.rows) {
-        for (const row of earn.rows) {
-          if (row.totalAmount > 0.000001) {
-            const sym = row.asset.toUpperCase();
-            balancesMap.set(sym, (balancesMap.get(sym) ?? 0) + row.totalAmount);
-          }
-        }
-      }
-
-      const symbols = Array.from(balancesMap.keys());
-      const prices = await fetchCoinGeckoUsdPrices(symbols);
-
-      let totalWalletUsd = 0;
-
-      for (const [sym, qty] of balancesMap.entries()) {
-        const usdPrice = prices.get(sym);
-        const existing = await prisma.asset.findUnique({
-          where: { externalId: `binance-asset-${sym}` },
-          select: { averagePrice: true, currentPrice: true },
-        });
-
-        const effectivePrice =
-          usdPrice ?? (existing ? toNumber(existing.currentPrice) : 0);
-        if (effectivePrice <= 0) {
-          continue;
-        }
-
-        totalWalletUsd += qty * effectivePrice;
-
-        await prisma.asset.upsert({
-          where: { externalId: `binance-asset-${sym}` },
-          update: {
-            symbol: sym,
-            name: DISPLAY_NAMES[sym] ?? sym,
-            assetClass: AssetClass.CRYPTO,
-            institution: "Binance",
-            quantity: qty.toFixed(8),
-            currentPrice: effectivePrice.toFixed(4),
-            currency: "USD",
-            isLiquid: false,
-          },
-          create: {
-            externalId: `binance-asset-${sym}`,
-            symbol: sym,
-            name: DISPLAY_NAMES[sym] ?? sym,
-            assetClass: AssetClass.CRYPTO,
-            institution: "Binance",
-            quantity: qty.toFixed(8),
-            averagePrice: effectivePrice.toFixed(4),
-            currentPrice: effectivePrice.toFixed(4),
-            currency: "USD",
-            isLiquid: false,
-          },
-        });
-        assetsSynced += 1;
-      }
-
-      await prisma.account.upsert({
-        where: { externalId: "binance-wallet-main" },
-        update: {
-          name: "Binance Spot & Earn",
-          institution: "Binance",
-          type: AccountType.CRYPTO_WALLET,
-          balance: totalWalletUsd.toFixed(2),
-          currency: "USD",
-          lastSyncAt: new Date(),
-        },
-        create: {
-          externalId: "binance-wallet-main",
-          name: "Binance Spot & Earn",
-          institution: "Binance",
-          type: AccountType.CRYPTO_WALLET,
-          balance: totalWalletUsd.toFixed(2),
-          currency: "USD",
-          lastSyncAt: new Date(),
-        },
-      });
+  const existing = await prisma.asset.findMany({
+    where: { assetClass: AssetClass.CRYPTO, closedAt: null, quantity: { gt: 0 } },
+    select: { id: true, symbol: true, externalId: true },
+  });
+  const quoteSymbols = new Set(existing
+    .filter((asset) => !inventory?.complete || !asset.externalId?.startsWith("binance-asset-"))
+    .map((asset) => asset.symbol));
+  if (inventory?.complete) {
+    for (const symbol of inventory.balances.keys()) {
+      if (symbol !== "BRL" && symbol !== "USD") quoteSymbols.add(symbol);
     }
   }
 
-  // Refresh CoinGecko USD prices for all existing CRYPTO assets (including seeded/manual)
-  const allCryptoAssets = await prisma.asset.findMany({
-    where: { assetClass: AssetClass.CRYPTO },
-    select: { id: true, symbol: true },
-  });
+  const quotes = await fetchCoinGeckoQuotes([...quoteSymbols]);
+  let binanceMissingPrices = 0;
+  let assetsSynced = 0;
+  if (inventory?.complete) {
+    assetsSynced = await prisma.$transaction(async (db) => {
+      let totalWalletUsd = new Prisma.Decimal(0);
+      let classified = 0;
+      for (const [symbol, quantity] of inventory.balances) {
+        const externalId = `binance-asset-${symbol}`;
+        const fiat = symbol === "BRL" || symbol === "USD";
+        const quote = fiat ? { usdPrice: 1, observedAt } : quotes.get(symbol);
+        const currentQuote = quote && observedAt.getTime() - quote.observedAt.getTime() < 24 * 60 * 60 * 1000 ? quote : null;
+        if (!currentQuote) binanceMissingPrices++;
+        if (currentQuote && symbol !== "BRL") totalWalletUsd = totalWalletUsd.plus(quantity.mul(currentQuote.usdPrice));
+        const data = {
+          symbol, name: DISPLAY_NAMES[symbol] ?? symbol,
+          assetClass: fiat ? AssetClass.CASH : AssetClass.CRYPTO,
+          institution: "Binance",
+          quantity: quantity.toFixed(8, Prisma.Decimal.ROUND_DOWN),
+          closedAt: null,
+          isLiquid: fiat,
+        };
+        await db.asset.upsert({
+          where: { externalId },
+          update: {
+            ...data,
+            ...(currentQuote ? {
+              currentPrice: currentQuote.usdPrice.toFixed(4),
+              currency: symbol === "BRL" ? "BRL" : "USD",
+              priceAt: currentQuote.observedAt,
+            } : {}),
+          },
+          create: {
+            ...data,
+            externalId,
+            averagePrice: "0.0000",
+            costKnown: false,
+            currentPrice: (currentQuote?.usdPrice ?? 0).toFixed(4),
+            currency: symbol === "BRL" ? "BRL" : "USD",
+            priceAt: currentQuote?.observedAt ?? null,
+          },
+        });
+        classified++;
+      }
 
-  const coinPrices = await fetchCoinGeckoUsdPrices(
-    allCryptoAssets.map((a) => a.symbol),
-  );
+      const closed = await closeMissingBinancePositions(db, inventory, observedAt);
+
+      // The wallet row is a convenience observation, never added to position
+      // totals. Keep its prior amount if any valuation is missing or in BRL.
+      const wallet = {
+        name: "Binance Spot & Earn",
+        institution: "Binance",
+        type: AccountType.CRYPTO_WALLET,
+        currency: "USD",
+        lastSyncAt: observedAt,
+      };
+      const canValueWallet = binanceMissingPrices === 0 && !inventory.balances.has("BRL");
+      await db.account.upsert({
+        where: { externalId: "binance-wallet-main" },
+        update: { ...wallet, ...(canValueWallet ? { balance: totalWalletUsd.toFixed(2), balanceObservedAt: observedAt } : {}) },
+        create: {
+          ...wallet,
+          externalId: "binance-wallet-main",
+          balance: canValueWallet ? totalWalletUsd.toFixed(2) : "0.00",
+          balanceObservedAt: canValueWallet ? observedAt : null,
+        },
+      });
+
+      return classified + closed;
+    }, { timeout: 20_000 });
+  }
 
   let pricesUpdated = 0;
-  for (const asset of allCryptoAssets) {
-    const usdPrice = coinPrices.get(asset.symbol.toUpperCase());
-    if (usdPrice === undefined) {
+  let missingPrices = binanceMissingPrices;
+  for (const asset of existing) {
+    if (inventory?.complete && asset.externalId?.startsWith("binance-asset-")) continue;
+    const quote = quotes.get(asset.symbol.toUpperCase());
+    if (!quote || observedAt.getTime() - quote.observedAt.getTime() >= 24 * 60 * 60 * 1000) {
+      missingPrices++;
       continue;
     }
-
-    await prisma.asset.update({
-      where: { id: asset.id },
-      data: {
-        currentPrice: usdPrice.toFixed(4),
-        currency: "USD",
-      },
+    const updated = await prisma.asset.updateMany({
+      where: { id: asset.id, closedAt: null, OR: [{ priceAt: null }, { priceAt: { lt: quote.observedAt } }] },
+      data: { currentPrice: quote.usdPrice.toFixed(4), currency: "USD", priceAt: quote.observedAt },
     });
-    pricesUpdated += 1;
+    pricesUpdated += updated.count;
   }
 
   return {
-    binanceSkipped,
+    binanceSkipped: inventory === null,
+    binanceState: inventory === null ? "DISABLED" : inventory.complete ? "SUCCESS" : inventory.pages ? "PARTIAL" : "FAILED",
+    observedAt: inventory?.complete ? observedAt.toISOString() : undefined,
+    pages: inventory?.pages ?? 0,
     assetsSynced,
     pricesUpdated,
+    missingPrices,
+    durationMs: Date.now() - start,
   };
 }

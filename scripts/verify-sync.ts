@@ -1,0 +1,96 @@
+import assert from "node:assert/strict";
+import { RecurrenceType, TransactionType } from "@prisma/client";
+import { z } from "zod";
+import { classificationClues, classifyTransaction, preserveManualClassification } from "../src/lib/engines/classifier";
+import { allowsDailySnapshot } from "../src/lib/engines/sync-orchestrator";
+import { readBinanceInventory } from "../src/lib/integrations/crypto";
+import { readCursorPages, readNumberedPages } from "../src/lib/integrations/pagination";
+import { pluggyMonetaryValues } from "../src/lib/integrations/pluggy";
+
+async function main() {
+  const date = new Date("2026-12-23T12:00:00.000Z");
+  const transaction = { accountId: "one", institution: "Synthetic Bank", date, amount: 50,
+    type: TransactionType.EXPENSE, description: "Pix mercado", rawDescription: "PIX MERCADO" };
+  const expense = classifyTransaction(transaction, [], [{ accountId: "two", date, amount: 50, type: TransactionType.INCOME }]);
+  assert.equal(expense.isInternalTransfer, false);
+  assert.equal(classifyTransaction({ ...transaction, suggestedCategory: "Same person transfer" }, []).category, "Transferência");
+  const receipt = classifyTransaction({ ...transaction, accountId: "two", type: TransactionType.INCOME, description: "Reembolso" }, [], [transaction]);
+  assert.equal(receipt.isInternalTransfer, false);
+
+  const original = {
+    category: "Pagamento de Fatura", recurrenceType: RecurrenceType.MONTHLY_FIXED, isRecurring: true,
+    isInternalTransfer: true, explanation: "Confirmação manual fictícia", ruleId: null,
+  };
+  const rule = { ...expense, category: "Compras", explanation: "Regra", ruleId: "new-rule" };
+  assert.deepEqual(
+    preserveManualClassification(original, rule, ["category", "recurrenceType", "isInternalTransfer", "explanation"]),
+    original,
+  );
+  assert.equal(preserveManualClassification(original, rule, ["explanation"]).category, "Compras");
+  assert.deepEqual(classificationClues("MARCADOR PRIVADO Farmácia Nome-sintético R$ 40"), ["SAUDE"]);
+
+  // Preserve the original USD amount and use the actual BRL settlement.
+  assert.deepEqual(pluggyMonetaryValues({ amount: 10, amountInAccountCurrency: 52, currencyCode: "USD" }, "BRL"), {
+    amount: "52.00", originalAmount: "10.00", originalCurrency: "USD", settledAmount: "52.00", accountCurrency: "BRL",
+  });
+  assert.equal(pluggyMonetaryValues({ amount: 10, currencyCode: "USD" }, "BRL").settledAmount, null);
+  assert.equal(pluggyMonetaryValues({ amount: -10, currencyCode: "USD" }, "USD").settledAmount, "10.00");
+
+  const record = z.object({ id: z.string() });
+  const pages = await readNumberedPages(
+    async (page) => ({ page, total: 2, totalPages: 2, results: [{ id: String(page) }] }),
+    record, (row) => row.id,
+  );
+  assert.deepEqual(pages.records.map((row) => row.id), ["1", "2"]);
+  await assert.rejects(readNumberedPages(
+    async (page) => ({ page, total: 2, totalPages: 2, results: page === 1 ? [{ id: "one" }] : [] }),
+    record, (row) => row.id,
+  ));
+  await assert.rejects(readCursorPages(
+    async () => ({ results: [{ id: "same" }], next: "?after=unchanged" }),
+    record, (row) => row.id,
+  ));
+  assert.deepEqual(await readCursorPages(
+    async (cursor) => cursor ? { results: [{ id: "two" }], next: null } : { results: [{ id: "one" }], next: "?after=two" },
+    record, (row) => row.id,
+  ), { records: [{ id: "one" }, { id: "two" }], pages: 2 });
+
+  const complete = await readBinanceInventory(async (path) =>
+    path.endsWith("/account")
+      ? { balances: [{ asset: "BTC", free: "0.01", locked: "0.02" }] }
+      : { rows: [], total: 0 },
+  );
+  assert.equal(complete.complete, true);
+  if (complete.complete) assert.equal(complete.balances.get("BTC")?.toString(), "0.03");
+
+  const partial = await readBinanceInventory(async (path) => {
+    if (path.includes("/locked/")) throw new Error("Synthetic Earn outage");
+    return path.endsWith("/account") ? { balances: [] } : { rows: [], total: 0 };
+  });
+  assert.equal(partial.complete, false);
+
+  const success = { state: "SUCCESS", durationMs: 1 } as const;
+  const disabled = { state: "DISABLED", durationMs: 1 } as const;
+  const sources = { pluggy: success, binance: disabled, cryptoQuotes: success, market: success };
+  assert.equal(allowsDailySnapshot(sources), true);
+  assert.equal(allowsDailySnapshot({ ...sources, binance: { state: "PARTIAL", durationMs: 1 } }), false);
+  assert.equal(allowsDailySnapshot({ ...sources, pluggy: { state: "STALE", durationMs: 1 } }), false);
+  console.log("Conciliação e conectores: cenários sintéticos F02/F04/F06/F08/F10 verificados em memória.");
+
+  const results = [];
+  for (const size of [2000, 4000, 8000]) {
+    const fixtures = Array.from({ length: size }, () => transaction);
+    const batch = () => fixtures.reduce((count, entry) => count + Number(!classifyTransaction(entry, []).isInternalTransfer), 0);
+    assert.equal(batch(), size);
+    const samples = Array.from({ length: 9 }, () => {
+      const start = performance.now();
+      const count = batch();
+      assert.equal(count, size);
+      return performance.now() - start;
+    }).sort((a, b) => a - b);
+    results.push(`${size} = ${samples[4].toFixed(2)} ms`);
+  }
+  console.log(`Mediana da classificação em memória com 9 passagens por volume (sem I/O). ${results.join(" · ")}`);
+}
+
+void main().catch((error: unknown) => { console.error(error); process.exitCode = 1; });

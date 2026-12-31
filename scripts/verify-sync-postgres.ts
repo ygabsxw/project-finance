@@ -1,0 +1,180 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { RecurrenceType, TransactionType } from "@prisma/client";
+import { POST } from "../src/app/api/webhook/shortcut/route";
+import { planRuleChanges } from "../src/lib/engines/classifier";
+import { confirmOwnTransfer, confirmShortcutMatch } from "../src/lib/engines/reconciliation";
+import { applyRuleBatch, rulePreviewFingerprint, undoRuleBatch } from "../src/lib/engines/rule-batches";
+import { upsertDailyNetWorthSnapshot } from "../src/lib/engines/snapshot";
+import { acquireSyncLease, releaseSyncLease, runFullSync } from "../src/lib/engines/sync-orchestrator";
+import { prisma } from "../src/lib/prisma";
+import { persistPluggyInventory } from "../src/lib/integrations/pluggy";
+import { closeMissingBinancePositions, readBinanceInventory } from "../src/lib/integrations/crypto";
+
+for (const variable of ["DATABASE_URL", "DIRECT_URL"]) {
+  const value = process.env[variable];
+  const url = value ? new URL(value) : null;
+  if (!url || !["postgresql:", "postgres:"].includes(url.protocol) ||
+      !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) ||
+      !/^\/vault_test(?:_[a-z0-9_]+)?$/.test(url.pathname)) {
+    throw new Error("Configure DATABASE_URL e DIRECT_URL com um PostgreSQL local descartável chamado vault_test.");
+  }
+}
+
+async function main() {
+  const [accounts, transactions, assets, snapshots, runs, leases, rules] = await Promise.all([
+    prisma.account.count(), prisma.transaction.count(), prisma.asset.count(), prisma.netWorthSnapshot.count(),
+    prisma.syncRun.count(), prisma.syncLease.count(), prisma.classificationRule.count(),
+  ]);
+  assert.equal(accounts + transactions + assets + snapshots + runs + leases + rules, 0,
+    "O teste exige um banco descartável vazio e migrado.");
+
+  const [account, another] = await Promise.all(["Conta sintética 1", "Conta sintética 2"].map((name) =>
+    prisma.account.create({
+      data: { name, institution: "Banco sintético", type: "CHECKING", currency: "BRL", balance: "100.00", balanceObservedAt: new Date() },
+    }),
+  ));
+
+  const fixtureTime = "2026-12-27T12:00:00.000Z";
+  const date = new Date(fixtureTime);
+  const secret = randomUUID();
+  process.env.WEBHOOK_SECRET = secret;
+  const post = (eventId: string, merchant: string) => POST(new Request("http://localhost/api/webhook/shortcut", {
+    method: "POST",
+    headers: { authorization: `Bearer ${secret}`, "content-type": "application/json" },
+    body: JSON.stringify({ eventId, accountId: account.id, date: fixtureTime, amount: 50, currency: "BRL", merchant }),
+  }));
+  const deliveries = await Promise.all([post("synthetic-event-1", "Padaria"), post("synthetic-event-1", "Padaria"), post("synthetic-event-2", "Mercado")]);
+  assert.deepEqual(deliveries.map((response) => response.status).sort(), [200, 201, 201]);
+  assert.equal(await prisma.transaction.count({ where: { source: "SHORTCUT", reconciliation: "PENDING" } }), 2);
+
+  const ledgerBase = {
+    date, originalAmount: 50, originalCurrency: "BRL", settledAmount: 50, accountCurrency: "BRL",
+    amount: 50, category: "Outros", rawDescription: "Registro sintético", explanation: "Observação inicial",
+  };
+  const bank = await prisma.transaction.create({
+    data: { ...ledgerBase, accountId: account.id, externalId: "pluggy-tx-synthetic", type: "EXPENSE",
+      source: "PLUGGY", description: "Padaria" },
+  });
+  const provisional = await prisma.transaction.findUniqueOrThrow({ where: { externalId: "shortcut-synthetic-event-1" } });
+  await confirmShortcutMatch(provisional.id, bank.id);
+  assert.equal(await prisma.transaction.count({ where: { reconciliation: "MATCHED", matchedId: bank.id } }), 1);
+  assert.equal(await prisma.transaction.count({ where: { reconciliation: "PENDING" } }), 1);
+  assert.equal((await post("synthetic-event-1", "Padaria")).status, 200);
+
+  const expense = await prisma.transaction.create({
+    data: { ...ledgerBase, accountId: account.id, type: TransactionType.EXPENSE, source: "MANUAL", description: "PIX conta própria" },
+  });
+  const income = await prisma.transaction.create({
+    data: { ...ledgerBase, accountId: another.id, type: TransactionType.INCOME, source: "MANUAL", description: "Recebimento conta própria" },
+  });
+  await confirmOwnTransfer(expense.id, income.id);
+  assert.equal(await prisma.transaction.count({ where: { id: { in: [expense.id, income.id] }, isInternalTransfer: true } }), 2);
+  assert.equal(await prisma.transaction.count({ where: { id: { in: [expense.id, income.id] }, matchedId: { not: null } } }), 1);
+
+  const laterBank = await prisma.transaction.create({
+    data: { ...ledgerBase, accountId: account.id, externalId: "pluggy-tx-first", type: "EXPENSE",
+      source: "PLUGGY", description: "Loja" },
+  });
+  const reverse = await post("synthetic-event-3", "Loja");
+  assert.equal(reverse.status, 201);
+  const reverseEntry = await prisma.transaction.findUniqueOrThrow({ where: { externalId: "shortcut-synthetic-event-3" } });
+  await confirmShortcutMatch(reverseEntry.id, laterBank.id);
+  assert.equal(await prisma.transaction.count({ where: { source: "PLUGGY", reconciliation: "CONFIRMED", isInternalTransfer: false } }), 2);
+
+  const manual = await prisma.transaction.create({ data: {
+    ...ledgerBase,
+    accountId: account.id,
+    type: "EXPENSE",
+    source: "MANUAL",
+    description: "Assinatura sintética",
+    explanation: "Explicação escolhida pelo titular",
+    recurrenceType: RecurrenceType.SUBSCRIPTION,
+    isRecurring: true,
+    manualFields: ["explanation", "recurrenceType"],
+  } });
+  const beforeRule = await planRuleChanges(prisma, { ids: [manual.id] });
+  assert.equal(beforeRule.changes.length, 0);
+  const rule = await prisma.classificationRule.create({ data: {
+    name: "Regra sintética", generatedExplanation: "Explicação automática",
+    targetCategory: "Compras", targetRecurrenceType: RecurrenceType.NONE, keywordPattern: "assinatura",
+  } });
+  const opts = { ids: [manual.id], ruleId: rule.id };
+  const plan = await planRuleChanges(prisma, opts);
+  assert.equal((await applyRuleBatch(opts, rulePreviewFingerprint(plan.changes))).count, 1);
+  assert.equal((await planRuleChanges(prisma, opts)).changes.length, 0);
+  const after = await prisma.transaction.findUniqueOrThrow({ where: { id: manual.id } });
+  assert.equal(after.category, "Compras");
+  assert.equal(after.recurrenceType, RecurrenceType.SUBSCRIPTION);
+  assert.equal(after.explanation, "Explicação escolhida pelo titular");
+  const applied = await prisma.ruleApplication.findFirstOrThrow();
+  assert.deepEqual(await undoRuleBatch(applied.id), { reverted: 1, preserved: 0 });
+  assert.equal((await prisma.transaction.findUniqueOrThrow({ where: { id: manual.id } })).category, "Outros");
+
+  const owners = [randomUUID(), randomUUID()];
+  const attempts = await Promise.all(owners.map(acquireSyncLease));
+  assert.equal(attempts.filter(Boolean).length, 1);
+  const winner = owners[attempts.indexOf(true)];
+  await releaseSyncLease(owners[attempts.indexOf(false)]);
+  assert.equal((await runFullSync()).state, "BUSY");
+  await releaseSyncLease(winner);
+  assert.equal(await acquireSyncLease(winner), true);
+  await releaseSyncLease(winner);
+
+  // An interrupted derived stage can be rerun independently, on the same day.
+  const first = await upsertDailyNetWorthSnapshot({ date });
+  const second = await upsertDailyNetWorthSnapshot({ date });
+  assert.equal(first.id, second.id);
+  assert.equal(await prisma.netWorthSnapshot.count(), 1);
+  assert.equal(second.totalBrl.toNumber(), 200);
+
+  // F08: incomplete inventories cannot erase prior holdings, and a confirmed
+  // withdrawal/sale archives existing records without removing goal links.
+  const investment = await prisma.asset.create({
+    data: {
+      externalId: "pluggy-inv-synthetic", sourceItemId: "test-item", symbol: "TEST",
+      name: "Renda fixa fictícia", assetClass: "FIXED_INCOME", institution: "Banco sintético",
+      quantity: 1, currentPrice: 1000, averagePrice: 500, costKnown: true, costCurrency: "BRL",
+      currency: "BRL", priceAt: date,
+    },
+  });
+  const cryptoAsset = await prisma.asset.create({
+    data: {
+      externalId: "binance-asset-ETH", symbol: "ETH", name: "Dados sintéticos",
+      assetClass: "CRYPTO", institution: "Binance", quantity: 2,
+      currentPrice: 1000, averagePrice: 500, costKnown: true, costCurrency: "BRL", currency: "USD", priceAt: date,
+    },
+  });
+  const goal = await prisma.financialGoal.create({
+    data: {
+      name: "Meta fictícia", targetAmount: 1000, targetDate: date,
+      assetLinks: { create: [{ assetId: investment.id }, { assetId: cryptoAsset.id }] },
+    },
+  });
+  await persistPluggyInventory([], "test-item", "Banco sintético", date, false);
+  assert.equal((await prisma.asset.findUniqueOrThrow({ where: { id: investment.id } })).quantity.toNumber(), 1);
+  await persistPluggyInventory([{
+    id: "synthetic", itemId: "test-item", name: "Renda fixa fictícia", type: "FIXED_INCOME",
+    status: "TOTAL_WITHDRAWAL",
+  }], "test-item", "Banco sintético", date, true);
+  assert.equal((await prisma.asset.findUniqueOrThrow({ where: { id: investment.id } })).quantity.toNumber(), 0);
+  const failedEarn = await readBinanceInventory(async (path) => {
+    if (path.includes("/flexible/")) throw new Error("synthetic timeout");
+    return path.endsWith("/account") ? { balances: [] } : { rows: [], total: 0 };
+  });
+  assert.equal(await closeMissingBinancePositions(prisma, failedEarn, date), 0);
+  assert.equal((await prisma.asset.findUniqueOrThrow({ where: { id: cryptoAsset.id } })).quantity.toNumber(), 2);
+  const confirmedSale = await readBinanceInventory(async (path) =>
+    path.endsWith("/account") ? { balances: [] } : { rows: [], total: 0 },
+  );
+  assert.equal(await closeMissingBinancePositions(prisma, confirmedSale, date), 1);
+  assert.equal((await prisma.asset.findUniqueOrThrow({ where: { id: cryptoAsset.id } })).quantity.toNumber(), 0);
+  assert.equal(await prisma.goalAssetLink.count({ where: { goalId: goal.id } }), 2);
+
+  console.log("PostgreSQL descartável: F04, F05, F06, F08 e F10 com webhook concorrente, conciliação, regras, lock e snapshot idempotente.");
+}
+
+void main().catch((error: unknown) => {
+  console.error(error);
+  process.exitCode = 1;
+}).finally(() => prisma.$disconnect());

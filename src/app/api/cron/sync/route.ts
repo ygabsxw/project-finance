@@ -3,6 +3,7 @@ import { verifyBearerToken } from "@/lib/auth-guard";
 import { runFullSync } from "@/lib/engines/sync-orchestrator";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 180;
 
 export async function POST(request: Request) {
   const authHeader = request.headers.get("authorization");
@@ -17,7 +18,15 @@ export async function POST(request: Request) {
 
   try {
     const summary = await runFullSync();
-    return NextResponse.json(summary, { status: 200 });
+    const status = summary.state === "SUCCESS" ? 200 : summary.state === "BUSY" ? 409 : 503;
+    return NextResponse.json({
+      id: summary.id,
+      state: summary.state,
+      finishedAt: summary.syncedAt,
+      stages: Object.fromEntries(Object.entries(summary.stages).map(([source, stage]) =>
+        [source, { state: stage.state, code: stage.code, durationMs: stage.durationMs }],
+      )),
+    }, { status });
   } catch {
     return NextResponse.json(
       { error: "Internal sync error" },
