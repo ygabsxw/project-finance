@@ -13,7 +13,7 @@ async function main() {
   const cutoff = new Date("2026-12-23T00:00:00Z");
   assert.deepEqual(selectPtaxObservation({ value: [
     { cotacaoVenda: 4.1, dataHoraCotacao: "2026-12-19 10:00:00.000" },
-    { cotacaoVenda: 4.2, dataHoraCotacao: "2026-12-22 13:00:00.000" },
+    { cotacaoVenda: 4.2, dataHoraCotacao: "2026-12-22 13:00:00.000123" },
     { cotacaoVenda: 4.3, dataHoraCotacao: "2026-12-23 10:00:00.000" },
   ] }, cutoff), { rate: 4.2, observedAt: "2026-12-22T16:00:00.000Z", source: "BCB_PTAX_SELL" });
   assert.equal(selectPtaxObservation({ value: [] }, cutoff), null);

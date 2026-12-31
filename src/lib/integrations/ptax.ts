@@ -14,7 +14,7 @@ export type UsdBrlObservation = z.infer<typeof usdBrlObservationSchema>;
 const ptaxResponse = z.object({
   value: z.array(z.object({
     cotacaoVenda: z.number().positive().finite(),
-    dataHoraCotacao: z.string().regex(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d{1,3})?$/),
+    dataHoraCotacao: z.string().regex(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d{1,6})?$/),
   })).max(20),
 });
 
@@ -30,7 +30,7 @@ export function selectPtaxObservation(payload: unknown, cutoff: Date): UsdBrlObs
     .map(({ cotacaoVenda, dataHoraCotacao }) => ({
       rate: cotacaoVenda,
       // The PTAX service publishes Brazilian local time. Vault records use dates after 2019.
-      date: new Date(dataHoraCotacao.replace(" ", "T") + "-03:00"),
+      date: new Date(dataHoraCotacao.slice(0, 23).replace(" ", "T") + "-03:00"),
     }))
     .filter(({ date }) => isRecentFxObservation(date, cutoff))
     .sort((a, b) => b.date.getTime() - a.date.getTime());
