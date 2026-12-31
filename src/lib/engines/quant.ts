@@ -1,12 +1,13 @@
 import { AssetClass } from "@prisma/client";
 import YahooFinance from "yahoo-finance2";
 import { z } from "zod";
-import { toNumber } from "@/lib/engines/classifier";
+import { currentRate } from "@/lib/ledger";
+import { toNumber } from "@/lib/money";
 import {
   getAllMarketIndicators,
+  getMacroMarketIndicators,
   type AllMarketIndicators,
 } from "@/lib/integrations/macro-onchain";
-import { fetchUsdBrlRate } from "@/lib/integrations/market-data";
 import { prisma } from "@/lib/prisma";
 
 const yahooFinance = new YahooFinance({
@@ -24,7 +25,6 @@ const STABLECOIN_SYMBOLS = new Set([
 ]);
 
 const DEFAULT_RISK_FREE_RATE_ANNUAL = 0.105;
-const DEFAULT_CRYPTO_VOLATILITY = 0.85;
 const MAX_FUNDAMENTAL_ASSETS = 15;
 
 export interface FundamentalMetricsInput {
@@ -55,6 +55,7 @@ export interface FundamentalScoreResult {
   totalScore: number | null;
   tier: FundamentalTier;
   availableMetricsCount: number;
+  expectedMetricsCount: number;
   missingMetrics: string[];
   highlights: string[];
   metrics: {
@@ -108,6 +109,9 @@ export interface CryptoQuantResult {
   targetStablecoinPct: number;
   stablecoinDeltaPct: number;
   bandThresholdPct: number;
+  allocationCoveragePct: number;
+  allocationReady: boolean;
+  cycleSourceCount: number;
   allocations: CryptoBandAllocationItem[];
   cycleSignal: CryptoCycleSignal;
   cycleScore: number;
@@ -131,7 +135,7 @@ export interface CryptoScoreInput {
   closes: number[];
   marketCapUsd: number | null;
   fiftyTwoWeekHigh: number | null;
-  riskFreeRateAnnual?: number;
+  riskFreeRateAnnual?: number | null;
 }
 
 export interface CryptoScoreResult {
@@ -147,13 +151,18 @@ export interface CryptoScoreResult {
   sharpeRatio: number | null;
   drawdownFromHighPct: number | null;
   marketCapUsd: number | null;
+  availableMetricsCount: number;
   highlights: string[];
 }
 
 export interface PortfolioQuantAnalysis {
   generatedAt: string;
-  usdBrlRate: number;
-  riskFreeRateAnnualPct: number;
+  usdBrlRate: number | null;
+  riskFreeRateAnnualPct: number | null;
+  riskCoveragePct: number | null;
+  riskObservationCount: number;
+  riskPeriod: { first: string; last: string } | null;
+  fundamentalCoveragePct: number | null;
   portfolioVolatilityPct: number | null;
   portfolioSharpeRatio: number | null;
   weightedFundamentalScore: number | null;
@@ -260,7 +269,7 @@ export function computeSharpeRatio(
     return null;
   }
   const annualizedVol = stats.stdDev * Math.sqrt(tradingDaysPerYear);
-  if (annualizedVol <= 0) {
+  if (annualizedVol <= 1e-12) {
     return null;
   }
   const annualizedReturn = stats.mean * tradingDaysPerYear;
@@ -277,12 +286,12 @@ export function computeFundamentalScore(
   const missingMetrics: string[] = [];
   const highlights: string[] = [];
 
-  if (input.evToEbitda === null) missingMetrics.push("EV/EBITDA");
-  if (input.roicOrRoe === null) missingMetrics.push("ROE/ROIC");
-  if (input.dividendYield === null) missingMetrics.push("Dividend Yield");
-  if (input.netDebtToEbitda === null) missingMetrics.push("Dív. Líq./EBITDA");
-  if (input.trailingPE === null) missingMetrics.push("P/L");
-  if (input.profitMargins === null) missingMetrics.push("Margem Líquida");
+  if (!Number.isFinite(input.evToEbitda)) missingMetrics.push("EV/EBITDA");
+  if (!Number.isFinite(input.roicOrRoe)) missingMetrics.push("ROE/ROIC");
+  if (!Number.isFinite(input.dividendYield)) missingMetrics.push("Dividend Yield");
+  if (!Number.isFinite(input.netDebtToEbitda)) missingMetrics.push("Dív. Líq./EBITDA");
+  if (!Number.isFinite(input.trailingPE)) missingMetrics.push("P/L");
+  if (!Number.isFinite(input.profitMargins)) missingMetrics.push("Margem Líquida");
 
   const availableMetricsCount = 6 - missingMetrics.length;
 
@@ -381,7 +390,7 @@ export function computeFundamentalScore(
   );
 
   const totalScore =
-    combinedParts.length > 0
+    availableMetricsCount >= 4 && combinedParts.length === 2
       ? Number(
           (
             combinedParts.reduce((sum, score) => sum + score, 0) /
@@ -410,6 +419,7 @@ export function computeFundamentalScore(
     totalScore,
     tier,
     availableMetricsCount,
+    expectedMetricsCount: 6,
     missingMetrics,
     highlights: highlights.slice(0, 3),
     metrics: {
@@ -431,7 +441,7 @@ export interface EtfQuantInput {
   totalAssets: number | null;
   dailyFinancialVolume: number | null;
   closes: number[];
-  riskFreeRateAnnual: number;
+  riskFreeRateAnnual: number | null;
 }
 
 /**
@@ -460,7 +470,7 @@ export function computeEtfQuantScore(
   }
 
   if (input.closes.length >= 60) {
-    const sharpe = computeSharpeRatio(
+    const sharpe = input.riskFreeRateAnnual === null ? null : computeSharpeRatio(
       input.closes,
       input.riskFreeRateAnnual,
       252,
@@ -523,7 +533,7 @@ export function computeEtfQuantScore(
     }
   }
 
-  const hasEnoughEvidence = parts.length >= 2;
+  const hasEnoughEvidence = parts.length >= 3 && input.closes.length >= 60;
   const totalScore = hasEnoughEvidence
     ? Number(
         (parts.reduce((sum, score) => sum + score, 0) / parts.length).toFixed(
@@ -548,6 +558,7 @@ export function computeEtfQuantScore(
     totalScore,
     tier,
     availableMetricsCount: parts.length,
+    expectedMetricsCount: 5,
     missingMetrics: [],
     highlights: hasEnoughEvidence
       ? highlights.slice(0, 3)
@@ -610,10 +621,8 @@ export function computeCryptoInverseVolatilityAndBands(
     if (STABLECOIN_SYMBOLS.has(symbol)) {
       currentStablecoinUsd += item.valueUsd;
     } else {
-      const effectiveVol =
-        item.annualizedVolatility !== null && item.annualizedVolatility > 0
-          ? item.annualizedVolatility
-          : DEFAULT_CRYPTO_VOLATILITY;
+      const effectiveVol = item.annualizedVolatility !== null && item.annualizedVolatility > 0
+        ? item.annualizedVolatility : Number.POSITIVE_INFINITY;
       volatileEntries.push({
         symbol,
         valueUsd: item.valueUsd,
@@ -627,6 +636,11 @@ export function computeCryptoInverseVolatilityAndBands(
     totalCryptoUsd > 0 ? (currentStablecoinUsd / totalCryptoUsd) * 100 : 0;
   const stablecoinDeltaPct = currentStablecoinPct - targetStablecoinPct;
 
+  const coveredUsd = currentStablecoinUsd + volatileEntries
+    .filter((entry) => Number.isFinite(entry.vol))
+    .reduce((sum, entry) => sum + entry.valueUsd, 0);
+  const allocationCoveragePct = totalCryptoUsd > 0 ? coveredUsd / totalCryptoUsd * 100 : 0;
+  const allocationReady = totalCryptoUsd > 0 && volatileEntries.length > 0 && allocationCoveragePct >= 99.999;
   const volatileTargetPoolPct =
     volatileEntries.length > 0 ? 100 - targetStablecoinPct : 0;
 
@@ -767,10 +781,12 @@ export function computeCryptoInverseVolatilityAndBands(
     cycleSignal = "TAKE_PROFIT";
   }
 
+  const cycleSourceCount = Number(Boolean(mayer?.available)) + Number(Boolean(onChain?.available && onChain.mvrv !== null)) + Number(Boolean(fg?.available));
+  if (cycleSourceCount < 2) cycleSignal = "NEUTRAL";
   const cycleSummary =
-    reasons.length > 0
+    reasons.length >= 2
       ? reasons.join(" • ")
-      : "Indicadores de ciclo indisponíveis no momento; mantendo alocação por bandas de volatilidade.";
+      : "Cobertura insuficiente para interpretar o ciclo do Bitcoin.";
 
   return {
     totalCryptoUsd: Number(totalCryptoUsd.toFixed(2)),
@@ -778,6 +794,9 @@ export function computeCryptoInverseVolatilityAndBands(
     targetStablecoinPct: Number(targetStablecoinPct.toFixed(1)),
     stablecoinDeltaPct: Number(stablecoinDeltaPct.toFixed(1)),
     bandThresholdPct,
+    allocationCoveragePct,
+    allocationReady,
+    cycleSourceCount,
     allocations,
     cycleSignal,
     cycleScore,
@@ -812,25 +831,92 @@ function resolveYahooSymbolForAsset(
   return clean;
 }
 
-async function fetchYahooDailyCloses(
-  yahooSymbol: string,
-  daysBack = 140,
-): Promise<number[]> {
+export interface DatedClose {
+  date: string;
+  price: number;
+}
+
+const dailyClosesCache = new Map<string, { series: DatedClose[]; expiresAt: number }>();
+
+async function fetchYahooDatedCloses(yahooSymbol: string, daysBack: number): Promise<DatedClose[]> {
+  const key = `${yahooSymbol}:${daysBack}:${new Date().toISOString().slice(0, 10)}`;
+  const cached = dailyClosesCache.get(key);
+  if (cached && cached.expiresAt > Date.now()) return cached.series;
+
   try {
-    const period1 = new Date(Date.now() - daysBack * 24 * 60 * 60 * 1000);
-    const chart = await yahooFinance.chart(yahooSymbol, {
-      period1,
-      interval: "1d",
+    const period1 = new Date(Date.now() - daysBack * 86_400_000);
+    const chart = await yahooFinance.chart(yahooSymbol, { period1, interval: "1d" }, {
+      fetchOptions: { signal: AbortSignal.timeout(8000) },
     });
-
-    const closes = (chart.quotes ?? [])
-      .map((quote) => quote.adjclose ?? quote.close ?? null)
-      .filter((price): price is number => typeof price === "number" && price > 0);
-
-    return closes;
+    const currency = yahooSymbol.endsWith(".SA") || yahooSymbol === "BRL=X" ? "BRL" : "USD";
+    if (chart.meta.currency !== currency) return [];
+    const series = (chart.quotes ?? []).flatMap((quote) => {
+      const price = quote.adjclose ?? quote.close;
+      return Number.isFinite(price) && price! > 0
+        ? [{ date: quote.date.toISOString().slice(0, 10), price: price! }]
+        : [];
+    });
+    if (dailyClosesCache.size >= 128) dailyClosesCache.delete(dailyClosesCache.keys().next().value!);
+    if (series.length) dailyClosesCache.set(key, { series, expiresAt: Date.now() + 30 * 60_000 });
+    return series;
   } catch {
     return [];
   }
+}
+
+async function fetchYahooDailyCloses(yahooSymbol: string, daysBack = 140): Promise<number[]> {
+  return (await fetchYahooDatedCloses(yahooSymbol, daysBack)).map((row) => row.price);
+}
+
+export function calculateAlignedRisk(
+  holdings: ReadonlyArray<{ weight: number; series: ReadonlyArray<DatedClose> }>,
+  riskFreeRateAnnual: number | null,
+  tradingDaysPerYear = 252,
+  minimumReturns = 30,
+) {
+  const weightSum = holdings.reduce((sum, holding) => sum + holding.weight, 0);
+  const insufficient = { annualizedVolatilityPct: null, annualizedReturnPct: null, sharpeRatio: null, observations: 0, period: null };
+  if (holdings.length === 0 || weightSum <= 0 || holdings.some((item) => item.weight <= 0)) return insufficient;
+
+  const series = holdings.map((holding) => new Map(
+    holding.series.filter(({price}) => Number.isFinite(price) && price > 0).map(({date, price}) => [date, price]),
+  ));
+  const dates = [...series[0].keys()].filter((day) => series.every((data) => data.has(day))).sort();
+  const returns: number[] = [];
+  let first: string | null = null;
+  let last: string | null = null;
+  for (let i = 1; i < dates.length; i++) {
+    const before = dates[i - 1];
+    const after = dates[i];
+    const elapsedDays = (Date.parse(after) - Date.parse(before)) / 86_400_000;
+    // The 252-day basis admits weekends and standard holidays. Isolated gaps are excluded.
+    if (!Number.isFinite(elapsedDays) || elapsedDays <= 0 || elapsedDays > (tradingDaysPerYear === 365 ? 1 : 4)) continue;
+    const point = series.reduce((sum, data, index) => {
+      return sum + holdings[index].weight / weightSum * (data.get(after)! / data.get(before)! - 1);
+    }, 0);
+    if (Number.isFinite(point)) {
+      returns.push(point);
+      first ??= before;
+      last = after;
+    }
+  }
+
+  const observations = returns.length;
+  const period = first && last ? { first, last } : null;
+  if (observations < minimumReturns) return { ...insufficient, observations, period };
+  const stats = computeMeanAndStdDev(returns)!;
+  const volatility = stats.stdDev < 1e-12 ? 0 : stats.stdDev * Math.sqrt(tradingDaysPerYear);
+  const dailyRiskFree = riskFreeRateAnnual !== null && Number.isFinite(riskFreeRateAnnual) && riskFreeRateAnnual > -1
+    ? Math.expm1(Math.log1p(riskFreeRateAnnual) / tradingDaysPerYear)
+    : null;
+  return {
+    annualizedVolatilityPct: volatility * 100,
+    annualizedReturnPct: (Math.exp(returns.reduce((s, value) => s + Math.log1p(value), 0) / observations * tradingDaysPerYear) - 1) * 100,
+    sharpeRatio: dailyRiskFree === null || volatility === 0
+      ? null : (stats.mean - dailyRiskFree) * tradingDaysPerYear / volatility,
+    observations,
+    period,
+  };
 }
 
 function finiteOrNull(value: unknown): number | null {
@@ -848,14 +934,14 @@ export function computeCryptoScore(input: CryptoScoreInput): CryptoScoreResult {
   const closes = input.closes;
   const currentPrice = closes.length > 0 ? closes[closes.length - 1] : null;
   const vol = computeAnnualizedVolatility(closes, 365);
-  const sharpe = computeSharpeRatio(
+  const sharpe = input.riskFreeRateAnnual == null ? null : computeSharpeRatio(
     closes,
-    input.riskFreeRateAnnual ?? DEFAULT_RISK_FREE_RATE_ANNUAL,
+    input.riskFreeRateAnnual,
     365,
   );
 
   let mayerMultiple: number | null = null;
-  if (closes.length >= 150 && currentPrice !== null && currentPrice > 0) {
+  if (closes.length >= 200 && currentPrice !== null && currentPrice > 0) {
     const window = closes.slice(-200);
     const sma = window.reduce((sum, v) => sum + v, 0) / window.length;
     if (sma > 0) {
@@ -926,7 +1012,7 @@ export function computeCryptoScore(input: CryptoScoreInput): CryptoScoreResult {
   }
 
   const totalScore =
-    parts.length > 0
+    parts.length >= 3 && closes.length >= 60
       ? Number(
           (parts.reduce((sum, v) => sum + v, 0) / parts.length).toFixed(1),
         )
@@ -958,6 +1044,7 @@ export function computeCryptoScore(input: CryptoScoreInput): CryptoScoreResult {
         ? Number(drawdownFromHighPct.toFixed(1))
         : null,
     marketCapUsd: input.marketCapUsd,
+    availableMetricsCount: parts.length,
     highlights: highlights.slice(0, 3),
   };
 }
@@ -969,7 +1056,7 @@ export function computeCryptoScore(input: CryptoScoreInput): CryptoScoreResult {
 export async function fetchCryptoAssetScore(
   symbol: string,
   name: string,
-  riskFreeRateAnnual = DEFAULT_RISK_FREE_RATE_ANNUAL,
+  riskFreeRateAnnual: number | null = null,
 ): Promise<CryptoScoreResult | null> {
   const clean = symbol.trim().toUpperCase();
   if (!clean || STABLECOIN_SYMBOLS.has(clean)) {
@@ -980,7 +1067,7 @@ export async function fetchCryptoAssetScore(
   try {
     const [closes, quote] = await Promise.all([
       fetchYahooDailyCloses(yahooSymbol, 220),
-      yahooFinance.quote(yahooSymbol).catch(() => null),
+      yahooFinance.quote(yahooSymbol, {}, { fetchOptions: { signal: AbortSignal.timeout(8000) } }).catch(() => null),
     ]);
 
     if (closes.length < 10 && !quote) {
@@ -1112,11 +1199,11 @@ async function fetchBrapiFundamentalsFallback(symbol: string): Promise<{
     let netDebtToEbitda: number | null = null;
     if (
       typeof fin?.totalDebt === "number" &&
+      typeof fin.totalCash === "number" &&
       typeof fin?.ebitda === "number" &&
       fin.ebitda > 0
     ) {
-      const cash = typeof fin.totalCash === "number" ? fin.totalCash : 0;
-      netDebtToEbitda = (fin.totalDebt - cash) / fin.ebitda;
+      netDebtToEbitda = (fin.totalDebt - fin.totalCash) / fin.ebitda;
     }
 
     const trailingPE =
@@ -1170,8 +1257,8 @@ export async function fetchAssetFundamentals(
   symbol: string,
   yahooSymbol: string,
   assetClass: AssetClass,
-  riskFreeRateAnnual = DEFAULT_RISK_FREE_RATE_ANNUAL,
-  usRiskFreeRateAnnual = 0.045,
+  riskFreeRateAnnual: number | null = null,
+  usRiskFreeRateAnnual: number | null = null,
 ): Promise<FundamentalScoreResult | null> {
   try {
     const summary = await yahooFinance.quoteSummary(yahooSymbol, {
@@ -1183,7 +1270,7 @@ export async function fetchAssetFundamentals(
         "fundProfile",
         "price",
       ],
-    });
+    }, { fetchOptions: { signal: AbortSignal.timeout(8000) } });
 
     const stats = summary.defaultKeyStatistics;
     const fin = summary.financialData;
@@ -1241,11 +1328,11 @@ export async function fetchAssetFundamentals(
     let netDebtToEbitda: number | null = null;
     if (
       typeof fin?.totalDebt === "number" &&
+      typeof fin.totalCash === "number" &&
       typeof fin?.ebitda === "number" &&
       fin.ebitda > 0
     ) {
-      const cash = typeof fin.totalCash === "number" ? fin.totalCash : 0;
-      netDebtToEbitda = (fin.totalDebt - cash) / fin.ebitda;
+      netDebtToEbitda = (fin.totalDebt - fin.totalCash) / fin.ebitda;
     }
 
     let trailingPE =
@@ -1296,37 +1383,42 @@ export async function fetchAssetFundamentals(
  * yahoo-finance2, fundamental scorings for equities/FIIs, crypto inverse-volatility
  * bands, and Selic/IPCA + Mayer/MVRV/Fear&Greed context.
  */
-export async function analyzePortfolioQuant(): Promise<PortfolioQuantAnalysis> {
+export async function analyzePortfolioQuant(scope: "all" | "equities" | "crypto" = "all"): Promise<PortfolioQuantAnalysis> {
   const [assets, usdBrlRate, indicators] = await Promise.all([
-    prisma.asset.findMany({ orderBy: { symbol: "asc" } }),
-    fetchUsdBrlRate().catch(() => 5.7),
-    getAllMarketIndicators().catch(() => null),
+    prisma.asset.findMany({ where: { closedAt: null }, orderBy: { symbol: "asc" } }),
+    currentRate(),
+    (scope === "equities" ? getMacroMarketIndicators() : getAllMarketIndicators()).catch(() => null),
   ]);
 
   const selicAnnual =
     indicators?.macro.available && Number.isFinite(indicators.macro.selicMetaPct)
       ? indicators.macro.selicMetaPct / 100
-      : DEFAULT_RISK_FREE_RATE_ANNUAL;
+      : null;
 
   const usRiskFreeAnnual =
     indicators?.usTreasury?.available &&
     Number.isFinite(indicators.usTreasury.tbill3mPct)
       ? indicators.usTreasury.tbill3mPct / 100
-      : 0.045;
+      : null;
 
-  const valuedAssets = assets
+  const scopedAssets = assets.filter((asset) => scope === "all" ||
+    (scope === "crypto" ? asset.assetClass === AssetClass.CRYPTO
+      : ([AssetClass.BR_STOCK, AssetClass.US_STOCK, AssetClass.FII] as AssetClass[]).includes(asset.assetClass)));
+  const hasUnvaluedAssets = scopedAssets.some((asset) => toNumber(asset.quantity) > 0 &&
+    (toNumber(asset.currentPrice) <= 0 || (asset.currency !== "BRL" && !(asset.currency === "USD" && usdBrlRate))));
+  const valuedAssets = scopedAssets
     .map((asset) => {
       const quantity = toNumber(asset.quantity);
       const currentPrice = toNumber(asset.currentPrice);
       const nativeValue = Math.max(0, quantity * currentPrice);
       const valueBrl =
         asset.currency.toUpperCase() === "USD"
-          ? nativeValue * usdBrlRate
-          : nativeValue;
+          ? nativeValue * (usdBrlRate ?? 0)
+          : asset.currency === "BRL" ? nativeValue : 0;
       const valueUsd =
         asset.currency.toUpperCase() === "USD"
           ? nativeValue
-          : usdBrlRate > 0
+          : usdBrlRate !== null && usdBrlRate > 0
             ? nativeValue / usdBrlRate
             : 0;
       return {
@@ -1351,77 +1443,41 @@ export async function analyzePortfolioQuant(): Promise<PortfolioQuantAnalysis> {
     ),
   ).slice(0, 25);
 
-  const closesByYahooSymbol = new Map<string, number[]>();
-  const chartResults = await Promise.allSettled(
-    uniqueYahooSymbols.map(async (yahooSymbol) => ({
-      yahooSymbol,
-      closes: await fetchYahooDailyCloses(yahooSymbol, 140),
-    })),
-  );
-
-  for (const res of chartResults) {
-    if (res.status === "fulfilled" && res.value.closes.length >= 6) {
-      closesByYahooSymbol.set(res.value.yahooSymbol, res.value.closes);
-    }
-  }
+  const usesUsd = valuedAssets.some(({ assetClass }) => assetClass === AssetClass.US_STOCK || assetClass === AssetClass.CRYPTO);
+  const requests = [...uniqueYahooSymbols, ...(usesUsd ? ["BRL=X"] : [])];
+  const sources = await Promise.all(requests.map(async (symbol) => [symbol, await fetchYahooDatedCloses(symbol, 140)] as const));
+  const nativeCloses = new Map(sources);
+  const fxByDate = new Map((nativeCloses.get("BRL=X") ?? []).map(({date, price}) => [date, price]));
+  const seriesBySymbol = new Map(uniqueYahooSymbols.map((symbol) => {
+    const data = nativeCloses.get(symbol) ?? [];
+    // Yahoo symbols selected by the adapter use BRL for .SA and USD otherwise.
+    return [symbol, symbol.endsWith(".SA") ? data : data.flatMap(({date, price}) => {
+      const fx = fxByDate.get(date);
+      return fx === undefined ? [] : [{ date, price: price * fx }];
+    })] as const;
+  }));
+  const closesByYahooSymbol = new Map(sources.map(([key, data]) => [key, data.map(({price}) => price)]));
 
   const assetRiskMetrics: AssetRiskMetric[] = [];
-  let weightedVolSum = 0;
-  let weightedVolDenom = 0;
-  let weightedSharpeSum = 0;
-  let weightedSharpeDenom = 0;
-
+  const coveredHoldings: Array<{ weight: number; series: DatedClose[] }> = [];
   for (const asset of valuedAssets) {
-    const tradingDays = asset.assetClass === AssetClass.CRYPTO ? 365 : 252;
-    const closes = asset.yahooSymbol
-      ? (closesByYahooSymbol.get(asset.yahooSymbol) ?? [])
-      : [];
-
-    const vol =
-      asset.assetClass === AssetClass.FIXED_INCOME ||
-      asset.assetClass === AssetClass.CASH
-        ? 0.01
-        : computeAnnualizedVolatility(closes, tradingDays);
-
-    const ret =
-      asset.assetClass === AssetClass.FIXED_INCOME
-        ? selicAnnual
-        : asset.assetClass === AssetClass.CASH
-          ? 0
-          : computeAnnualizedReturn(closes, tradingDays);
-
-    const sharpe =
-      asset.assetClass === AssetClass.FIXED_INCOME ||
-      asset.assetClass === AssetClass.CASH
-        ? null
-        : computeSharpeRatio(closes, selicAnnual, tradingDays);
-
-    if (vol !== null) {
-      weightedVolSum += vol * asset.valueBrl;
-      weightedVolDenom += asset.valueBrl;
-    }
-
-    if (sharpe !== null) {
-      weightedSharpeSum += sharpe * asset.valueBrl;
-      weightedSharpeDenom += asset.valueBrl;
-    }
-
+    const series = asset.yahooSymbol ? seriesBySymbol.get(asset.yahooSymbol) ?? [] : [];
+    const risk = calculateAlignedRisk([{ weight: asset.valueBrl, series }], selicAnnual);
+    if (risk.observations >= 30) coveredHoldings.push({ weight: asset.valueBrl, series });
     assetRiskMetrics.push({
       symbol: asset.symbol,
       name: asset.name,
       assetClass: asset.assetClass,
-      valueBrl: Number(asset.valueBrl.toFixed(2)),
-      weightPct:
-        totalAssetsBrl > 0
-          ? Number(((asset.valueBrl / totalAssetsBrl) * 100).toFixed(1))
-          : 0,
-      annualizedVolatilityPct:
-        vol !== null ? Number((vol * 100).toFixed(1)) : null,
-      annualizedReturnPct:
-        ret !== null ? Number((ret * 100).toFixed(1)) : null,
-      sharpeRatio: sharpe !== null ? Number(sharpe.toFixed(2)) : null,
+      valueBrl: asset.valueBrl,
+      weightPct: totalAssetsBrl > 0 ? asset.valueBrl / totalAssetsBrl * 100 : 0,
+      annualizedVolatilityPct: risk.annualizedVolatilityPct,
+      annualizedReturnPct: risk.annualizedReturnPct,
+      sharpeRatio: risk.sharpeRatio,
     });
   }
+  const coveredBrl = coveredHoldings.reduce((sum, item) => sum + item.weight, 0);
+  const coveragePct = hasUnvaluedAssets || !totalAssetsBrl ? null : coveredBrl / totalAssetsBrl * 100;
+  const portfolioRisk = calculateAlignedRisk(coveredHoldings, selicAnnual);
 
   assetRiskMetrics.sort((a, b) => b.valueBrl - a.valueBrl);
 
@@ -1487,8 +1543,11 @@ export async function analyzePortfolioQuant(): Promise<PortfolioQuantAnalysis> {
     }
   }
 
+  const equityBrl = valuedAssets.filter((asset) => ([AssetClass.BR_STOCK, AssetClass.FII, AssetClass.US_STOCK] as AssetClass[]).includes(asset.assetClass)).reduce((sum, asset) => sum + asset.valueBrl, 0);
+  const fundamentalCoveragePct = hasUnvaluedAssets || !equityBrl ? null : weightedScoreDenom / equityBrl * 100;
   const weightedFundamentalScore =
-    weightedScoreDenom > 0
+    weightedScoreDenom > 0 && fundamentalCoveragePct !== null && fundamentalCoveragePct >= 80 &&
+    new Set(fundamentalScores.filter((item) => item.totalScore !== null).map((item) => item.scoringModel)).size === 1
       ? Number((weightedScoreSum / weightedScoreDenom).toFixed(1))
       : null;
 
@@ -1501,7 +1560,7 @@ export async function analyzePortfolioQuant(): Promise<PortfolioQuantAnalysis> {
         : [];
       const vol = STABLECOIN_SYMBOLS.has(a.symbol.toUpperCase())
         ? 0
-        : computeAnnualizedVolatility(closes, 365);
+        : closes.length >= 31 ? computeAnnualizedVolatility(closes, 365) : null;
       return {
         symbol: a.symbol,
         valueUsd: a.valueUsd,
@@ -1513,6 +1572,7 @@ export async function analyzePortfolioQuant(): Promise<PortfolioQuantAnalysis> {
     positions: cryptoPositions,
     indicators,
   });
+  if (hasUnvaluedAssets) cryptoQuant.allocationReady = false;
 
   // Quantitative scoring for volatile crypto holdings
   const volatileCryptoAssets = valuedAssets.filter(
@@ -1529,7 +1589,7 @@ export async function analyzePortfolioQuant(): Promise<PortfolioQuantAnalysis> {
       const score = await fetchCryptoAssetScore(
         asset.symbol,
         asset.name,
-        selicAnnual,
+        usRiskFreeAnnual,
       );
       if (!score) return null;
       const weightPct =
@@ -1562,22 +1622,21 @@ export async function analyzePortfolioQuant(): Promise<PortfolioQuantAnalysis> {
     }
   }
   const weightedCryptoScore =
-    weightedCryptoDenom > 0
+    weightedCryptoDenom > 0 && !hasUnvaluedAssets &&
+    weightedCryptoDenom / volatileCryptoAssets.reduce((sum, asset) => sum + asset.valueBrl, 0) >= 0.8
       ? Number((weightedCryptoSum / weightedCryptoDenom).toFixed(1))
       : null;
 
   return {
     generatedAt: new Date().toISOString(),
-    usdBrlRate: Number(usdBrlRate.toFixed(2)),
-    riskFreeRateAnnualPct: Number((selicAnnual * 100).toFixed(2)),
-    portfolioVolatilityPct:
-      weightedVolDenom > 0
-        ? Number(((weightedVolSum / weightedVolDenom) * 100).toFixed(1))
-        : null,
-    portfolioSharpeRatio:
-      weightedSharpeDenom > 0
-        ? Number((weightedSharpeSum / weightedSharpeDenom).toFixed(2))
-        : null,
+    usdBrlRate,
+    riskFreeRateAnnualPct: selicAnnual === null ? null : selicAnnual * 100,
+    portfolioVolatilityPct: coveragePct !== null && coveragePct >= 99.999 ? portfolioRisk.annualizedVolatilityPct : null,
+    portfolioSharpeRatio: coveragePct !== null && coveragePct >= 99.999 ? portfolioRisk.sharpeRatio : null,
+    riskCoveragePct: coveragePct,
+    riskObservationCount: portfolioRisk.observations,
+    riskPeriod: portfolioRisk.period,
+    fundamentalCoveragePct,
     weightedFundamentalScore,
     weightedCryptoScore,
     concentrationAlerts,

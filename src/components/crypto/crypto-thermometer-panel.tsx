@@ -176,7 +176,7 @@ export function CryptoThermometerPanel({
             <CardTitle className="flex items-center gap-2 text-base">
               <Gauge className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
               Termômetro do Bitcoin & Indicadores On-Chain
-              {cryptoQuant ? (
+              {cryptoQuant && cryptoQuant.cycleSourceCount >= 2 ? (
                 <Badge variant={cycleMeta.variant}>{cycleMeta.label}</Badge>
               ) : null}
             </CardTitle>
@@ -292,15 +292,15 @@ export function CryptoThermometerPanel({
             Pesos-alvo por paridade de volatilidade inversa mantendo{" "}
             {cryptoQuant?.targetStablecoinPct ?? 20}% de reserva em stablecoins
             (USDC atual:{" "}
-            {cryptoQuant
+            {cryptoQuant?.allocationReady
               ? `${cryptoQuant.currentStablecoinPct.toFixed(1)}%`
-              : "0,0%"}
+              : "indisponível"}
             ).
           </CardDescription>
         </CardHeader>
 
         <CardContent>
-          {cryptoQuant && cryptoQuant.allocations.length > 0 ? (
+          {cryptoQuant?.allocationReady ? (
             <div className="overflow-x-auto">
               <Table>
                 <TableHeader>
@@ -362,8 +362,7 @@ export function CryptoThermometerPanel({
             </div>
           ) : (
             <div className="rounded-lg border border-dashed p-4 text-center text-xs text-muted-foreground">
-              Nenhuma posição cripto cadastrada/sincronizada ainda para calcular
-              as bandas ±5% e reserva em USDC.
+              Bandas indisponíveis. O cálculo exige cotações e séries suficientes para todas as posições voláteis.
             </div>
           )}
         </CardContent>
@@ -441,6 +440,7 @@ export function CryptoThermometerPanel({
                               {tier.label}
                             </Badge>
                           </div>
+                          <p className="text-xs text-muted-foreground">{score.availableMetricsCount}/5 métricas</p>
                         </TableCell>
                         <TableCell className="text-right">
                           {score.mayerMultiple !== null

@@ -1,6 +1,5 @@
 import YahooFinance from "yahoo-finance2";
 import { z } from "zod";
-import { fetchUsdBrlRate } from "@/lib/integrations/market-data";
 
 const yahooFinance = new YahooFinance();
 
@@ -138,15 +137,16 @@ export interface MarketOverviewCard {
   subtitle: string;
   kind: "CRYPTO" | "FIAT";
   nativeCurrency: "USD" | "BRL";
-  price: number;
-  priceBrl: number;
-  change24hPct: number;
+  price: number | null;
+  priceBrl: number | null;
+  change24hPct: number | null;
+  source: string | null;
 }
 
 export interface HistoryPoint {
   timestamp: number;
   price: number;
-  priceBrl: number;
+  priceBrl: number | null;
 }
 
 export interface AssetHistoryResponse {
@@ -154,7 +154,8 @@ export interface AssetHistoryResponse {
   timeframe: TimeframeId;
   nativeCurrency: "USD" | "BRL";
   currentPrice: number;
-  currentPriceBrl: number;
+  currentPriceBrl: number | null;
+  source: "Binance (USDT)" | "Yahoo Finance";
   changePct: number;
   high: number;
   low: number;
@@ -165,7 +166,7 @@ const OVERVIEW_TTL_MS = 30 * 1000;
 const HISTORY_TTL_MS = 60 * 1000;
 
 let overviewCache: {
-  data: { cards: MarketOverviewCard[]; usdBrlRate: number };
+  data: { cards: MarketOverviewCard[]; usdBrlRate: number | null };
   expiresAt: number;
 } | null = null;
 
@@ -216,16 +217,16 @@ const binanceKlineSchema = z.array(
  */
 export async function fetchMarketOverview(): Promise<{
   cards: MarketOverviewCard[];
-  usdBrlRate: number;
+  usdBrlRate: number | null;
 }> {
   if (overviewCache && overviewCache.expiresAt > Date.now()) {
     return overviewCache.data;
   }
 
-  let usdBrlRate = await fetchUsdBrlRate();
-  let usdChange24h = 0;
-  let eurBrlRate = usdBrlRate * 1.06;
-  let eurChange24h = 0;
+  let usdBrlRate: number | null = null;
+  let usdChange24h: number | null = null;
+  let eurBrlRate: number | null = null;
+  let eurChange24h: number | null = null;
 
   try {
     const fxRes = await fetch(
@@ -242,10 +243,10 @@ export async function fetchMarketOverview(): Promise<{
       }
     }
   } catch {
-    // Keep fallback FX values
+    // Missing FX remains unavailable.
   }
 
-  const cryptoPrices = new Map<string, { price: number; change24h: number }>();
+  const cryptoPrices = new Map<string, { price: number; change24h: number | null; source: string }>();
   const cryptoAssets = MARKET_ASSETS.filter((a) => a.kind === "CRYPTO");
 
   // Primary: Binance Public Ticker (no API key required)
@@ -264,6 +265,7 @@ export async function fetchMarketOverview(): Promise<{
           cryptoPrices.set(item.symbol, {
             price: item.lastPrice,
             change24h: item.priceChangePercent,
+            source: "Binance (USDT)",
           });
         }
       }
@@ -273,7 +275,7 @@ export async function fetchMarketOverview(): Promise<{
   }
 
   // Fallback: CoinGecko if Binance was unreachable/geo-restricted
-  if (cryptoPrices.size === 0) {
+  if (cryptoPrices.size < cryptoAssets.length) {
     try {
       const ids = cryptoAssets
         .map((a) => a.coinGeckoId)
@@ -290,10 +292,11 @@ export async function fetchMarketOverview(): Promise<{
             const entry = asset.coinGeckoId
               ? parsed.data[asset.coinGeckoId]
               : undefined;
-            if (entry?.usd && asset.binanceSymbol) {
+            if (entry?.usd && asset.binanceSymbol && !cryptoPrices.has(asset.binanceSymbol)) {
               cryptoPrices.set(asset.binanceSymbol, {
                 price: entry.usd,
-                change24h: entry.usd_24h_change ?? 0,
+                change24h: entry.usd_24h_change ?? null,
+                source: "CoinGecko (USD)",
               });
             }
           }
@@ -309,7 +312,7 @@ export async function fetchMarketOverview(): Promise<{
       const ticker = asset.binanceSymbol
         ? cryptoPrices.get(asset.binanceSymbol)
         : undefined;
-      const priceUsd = ticker?.price ?? 0;
+      const priceUsd = ticker?.price ?? null;
       return {
         id: asset.id,
         symbol: asset.symbol,
@@ -318,8 +321,9 @@ export async function fetchMarketOverview(): Promise<{
         kind: asset.kind,
         nativeCurrency: asset.nativeCurrency,
         price: priceUsd,
-        priceBrl: priceUsd * usdBrlRate,
-        change24hPct: ticker?.change24h ?? 0,
+        priceBrl: priceUsd !== null && usdBrlRate !== null ? priceUsd * usdBrlRate : null,
+        change24hPct: ticker?.change24h ?? null,
+        source: ticker?.source ?? null,
       };
     }
 
@@ -334,6 +338,7 @@ export async function fetchMarketOverview(): Promise<{
         price: usdBrlRate,
         priceBrl: usdBrlRate,
         change24hPct: usdChange24h,
+        source: usdBrlRate === null ? null : "AwesomeAPI",
       };
     }
 
@@ -348,11 +353,12 @@ export async function fetchMarketOverview(): Promise<{
         price: eurBrlRate,
         priceBrl: eurBrlRate,
         change24hPct: eurChange24h,
+        source: eurBrlRate === null ? null : "AwesomeAPI",
       };
     }
 
     // BRL -> USD
-    const brlUsd = usdBrlRate > 0 ? 1 / usdBrlRate : 0;
+    const brlUsd = usdBrlRate !== null ? 1 / usdBrlRate : null;
     return {
       id: asset.id,
       symbol: asset.symbol,
@@ -362,7 +368,8 @@ export async function fetchMarketOverview(): Promise<{
       nativeCurrency: asset.nativeCurrency,
       price: brlUsd,
       priceBrl: 1,
-      change24hPct: -usdChange24h,
+      change24hPct: usdChange24h === null || usdChange24h <= -100 ? null : (1 / (1 + usdChange24h / 100) - 1) * 100,
+      source: brlUsd === null ? null : "AwesomeAPI",
     };
   });
 
@@ -451,7 +458,7 @@ export async function fetchAssetHistory(
     throw new Error("Ativo não suportado.");
   }
 
-  const usdBrlRate = await fetchUsdBrlRate();
+  let source: AssetHistoryResponse["source"] = "Yahoo Finance";
   let points: HistoryPoint[] = [];
 
   if (asset.kind === "CRYPTO" && asset.binanceSymbol) {
@@ -464,13 +471,14 @@ export async function fetchAssetHistory(
       if (res.ok) {
         const parsed = binanceKlineSchema.safeParse(await res.json());
         if (parsed.success) {
+          source = "Binance (USDT)";
           points = parsed.data
             .map((k) => {
               const price = Number(k[4]);
               return {
                 timestamp: k[0],
                 price,
-                priceBrl: price * usdBrlRate,
+                priceBrl: null,
               };
             })
             .filter((p) => Number.isFinite(p.price) && p.price > 0);
@@ -483,6 +491,7 @@ export async function fetchAssetHistory(
 
   // Fiat currencies or Crypto fallback via Yahoo Finance chart()
   if (points.length === 0) {
+    source = "Yahoo Finance";
     const { period1, interval } = getYahooChartParams(
       timeframe,
       asset.kind === "CRYPTO",
@@ -490,7 +499,7 @@ export async function fetchAssetHistory(
     const chart = await yahooFinance.chart(asset.yahooSymbol, {
       period1,
       interval,
-    });
+    }, { fetchOptions: { signal: AbortSignal.timeout(8000) } });
 
     const cutoff =
       timeframe === "1H"
@@ -511,7 +520,7 @@ export async function fetchAssetHistory(
             ? price
             : asset.id === "BRL"
               ? 1
-              : price * usdBrlRate;
+              : null;
 
         return {
           timestamp: q.date.getTime(),
@@ -523,30 +532,26 @@ export async function fetchAssetHistory(
 
     const filtered =
       cutoff > 0 ? rawPoints.filter((p) => p.timestamp >= cutoff) : rawPoints;
-    points = filtered.length >= 2 ? filtered : rawPoints.slice(-30);
+    points = filtered;
   }
 
-  const first = points[0]?.price ?? 0;
-  const last = points[points.length - 1]?.price ?? 0;
-  const lastBrl = points[points.length - 1]?.priceBrl ?? 0;
-  const changePct = first > 0 ? ((last - first) / first) * 100 : 0;
-
-  let high = 0;
-  let low = points.length > 0 ? Infinity : 0;
-  for (const p of points) {
-    if (p.price > high) high = p.price;
-    if (p.price < low) low = p.price;
-  }
+  points.sort((a, b) => a.timestamp - b.timestamp);
+  if (points.length < 2) throw new Error("Histórico indisponível para o período.");
+  const first = points[0].price;
+  const lastPoint = points[points.length - 1];
+  const prices = points.map((point) => point.price);
+  const changePct = ((lastPoint.price - first) / first) * 100;
 
   const result: AssetHistoryResponse = {
     assetId,
     timeframe,
     nativeCurrency: asset.nativeCurrency,
-    currentPrice: last,
-    currentPriceBrl: lastBrl,
+    currentPrice: lastPoint.price,
+    currentPriceBrl: lastPoint.priceBrl,
+    source,
     changePct,
-    high,
-    low: low === Infinity ? 0 : low,
+    high: Math.max(...prices),
+    low: Math.min(...prices),
     points,
   };
 

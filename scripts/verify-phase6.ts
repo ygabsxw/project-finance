@@ -8,12 +8,16 @@ import {
 import { generateRecommendations } from "../src/lib/engines/advisor";
 import {
   analyzePortfolioQuant,
+  calculateAlignedRisk,
   computeAnnualizedReturn,
   computeAnnualizedVolatility,
   computeCryptoInverseVolatilityAndBands,
   computeFundamentalScore,
   computeSharpeRatio,
 } from "../src/lib/engines/quant";
+import { compareGoalPriorities, evaluateFinancialGoal } from "../src/lib/engines/goals";
+import { cdbEquivalentPctOfCdi, simulateFixedIncomeInstrument } from "../src/lib/engines/fixed-income";
+import { valueAsset } from "../src/lib/engines/asset-valuation";
 import type { AllMarketIndicators } from "../src/lib/integrations/macro-onchain";
 
 function runQuantMathChecks() {
@@ -60,7 +64,8 @@ function runQuantMathChecks() {
     profitMargins: null,
   });
   assert.equal(partial.availableMetricsCount, 1);
-  assert.ok(partial.totalScore !== null);
+  assert.equal(partial.totalScore, null);
+  assert.equal(partial.tier, "INSUFFICIENT_DATA");
 
   // Fundamental score: all null
   const empty = computeFundamentalScore({
@@ -211,7 +216,7 @@ function runDeterministicFallbackChecks() {
   const narrative = buildDeterministicCfoNarrative(sampleMetrics);
   assert.ok(narrative.wentWell.includes("30.0%"));
   assert.ok(narrative.watchOut.includes("Delivery"));
-  assert.ok(narrative.actionPlan.includes("14.25%"));
+  assert.ok(narrative.actionPlan.includes("14,25%"));
 
   const now = Date.now();
   const dayMs = 24 * 60 * 60 * 1000;
@@ -283,8 +288,59 @@ function runDeterministicFallbackChecks() {
   console.log("✔ Deterministic CFO & Silent Leak fallback checks passed.");
 }
 
+function runInvestmentAndGoalChecks() {
+  const dated = (opposite: boolean) => {
+    let price = 100;
+    return Array.from({ length: 42 }, (_, index) => {
+      const date = new Date(Date.UTC(2030, 0, index + 1)).toISOString().slice(0, 10);
+      if (index) price *= 1 + (index % 2 ? 0.01 : -0.01) * (opposite ? -1 : 1);
+      return { date, price };
+    });
+  };
+  const flat = calculateAlignedRisk([{ weight: 50, series: dated(false) }, { weight: 50, series: dated(true) }], 0.1);
+  assert.equal(flat.observations, 41);
+  assert.equal(flat.annualizedVolatilityPct, 0);
+  assert.equal(flat.sharpeRatio, null);
+  const missing = calculateAlignedRisk([{ weight: 50, series: dated(false) }, { weight: 50, series: dated(true).slice(15) }], 0.1);
+  assert.equal(missing.annualizedVolatilityPct, null);
+
+  const purchase = { quantity: 1, currentPrice: 100, currency: "USD", costCurrency: "BRL", averagePrice: 500, costKnown: true };
+  assert.equal(valueAsset(purchase, 5).performance?.profit, 0); // F09
+  assert.equal(valueAsset({ ...purchase, costKnown: false }, 5).performance, null);
+  assert.equal(valueAsset(purchase, null).performance, null);
+  assert.equal(valueAsset({ ...purchase, currentPrice: 0 }, 5).totalBrl, null);
+  assert.equal(valueAsset(purchase, 6).performance?.profit, 100);
+
+  for (const days of [180, 181, 360, 361, 720, 721, 730, 1095]) {
+    const rate = cdbEquivalentPctOfCdi(90, 14.15, days)!;
+    const params = { id: "test", name: "CDB", taxLabel: "", principal: 10_000, days, ipcaPct: 4.5 };
+    const taxed = simulateFixedIncomeInstrument({ ...params, taxExempt: false, grossAnnualPct: Number(rate.toFixed(4)) * 14.15 / 100 });
+    const exempt = simulateFixedIncomeInstrument({ ...params, taxExempt: true, grossAnnualPct: 0.9 * 14.15 });
+    assert(Math.abs(taxed.netProfitBrl - exempt.netProfitBrl) < 0.01, `Equivalence at ${days} days`);
+  }
+
+  const overdue = evaluateFinancialGoal({
+    goal: {
+      id: "test", name: "Viagem", category: "TRAVEL", currency: "BRL", targetAmount: 100,
+      downPaymentPct: null, manualSavedAmount: 70, monthlyContributionPlan: null,
+      targetDateIso: "2030-01-01T00:00:00.000Z", adjustForInflation: false, notes: null, assetLinks: [],
+    },
+    now: new Date("2030-02-01T00:00:00.000Z"), usdBrlRate: null, indicators: null,
+  });
+  assert.equal(overdue.status, "OVERDUE");
+  assert.equal(overdue.monthsRemaining, 0);
+  const plans = compareGoalPriorities([
+    { id: "A", currentSavedBrl: 0, effectiveTargetBrl: 120 },
+    { id: "B", currentSavedBrl: 0, effectiveTargetBrl: 80 },
+    { id: "C", currentSavedBrl: 100, effectiveTargetBrl: 110 },
+  ], 100);
+  assert.deepEqual(plans.map((plan) => plan.completionMonth), [2, 2, 3]);
+  console.log("✔ Aligned risk, F09 cost, fixed-income equivalence and goal scenarios passed.");
+}
+
 async function main() {
   runQuantMathChecks();
+  runInvestmentAndGoalChecks();
   runDeterministicFallbackChecks();
 
   if (process.argv.includes("--with-db")) {
