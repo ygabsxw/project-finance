@@ -114,3 +114,4 @@
 - [ ] P2 • Calendário, variação, conferência CSV/OFX, análises e comparação de metas (A6–A8).
 - [x] B1/B5 • Contratos, competência UTC, liquidação e patrimônio. Testes offline de F01–03 e F07, janelas e ausência de histórico. No PostgreSQL 17 descartável, 6 migrações antigas + 06 preservaram saldo 1000 e valor 52, sem preencher câmbio ou liquidação. RLS verificada em 16 tabelas. Tipos globais aguardam consumidores das worktrees.
 - [x] A1/A2/A11 • Início, Fluxo e tetos consultam liquidação e competência. Extrato paginado, filtros por URL e exportação da consulta completa. Validação visual e integração dos adaptadores pendentes.
+- [x] Fechamento • Fluxo de caixa por conta com ajustes justificados, competência pessoal e versões imutáveis. PostgreSQL confirmou dois meses, repetição simultânea sem nova versão e correção tardia bloqueando o saldo divergente. Snapshot concorrente preservou uma linha e falta de câmbio bloqueou nova gravação.
