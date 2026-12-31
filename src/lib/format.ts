@@ -22,7 +22,7 @@ export function formatCurrency(
 }
 
 export function formatPercent(value: number, decimals = 1): string {
-  return `${value.toFixed(decimals)}%`;
+  return value.toLocaleString("pt-BR",{minimumFractionDigits:decimals,maximumFractionDigits:decimals})+"%";
 }
 
 export function formatDateBr(dateInput: Date | string): string {
@@ -73,18 +73,20 @@ export const ACCOUNT_OWNERSHIP_LABELS: Record<AccountOwnership, string> = {
   THIRD_PARTY: "Terceiros / Adicional",
 };
 
+export function csvCell(cell: string | number | boolean | null | undefined) {
+  const raw = cell == null ? "" : String(cell);
+  const safe = typeof cell === "string" && /^[\s\u0000-\u001f]*[=+@-]/.test(raw) ? "'" + raw : raw;
+  return '"' + safe.replace(/"/g, '""') + '"';
+}
+
 export function triggerCsvDownload(
   filename: string,
   headers: string[],
   rows: Array<Array<string | number | boolean | null | undefined>>,
 ): void {
-  const escapeCell = (cell: string | number | boolean | null | undefined) => {
-    const raw = cell === null || cell === undefined ? "" : String(cell);
-    return `"${raw.replace(/"/g, '""')}"`;
-  };
   const csvBody = [
-    headers.map(escapeCell).join(";"),
-    ...rows.map((row) => row.map(escapeCell).join(";")),
+    headers.map(csvCell).join(";"),
+    ...rows.map((row) => row.map(csvCell).join(";")),
   ].join("\r\n");
 
   const blob = new Blob([`\uFEFF${csvBody}`], {
