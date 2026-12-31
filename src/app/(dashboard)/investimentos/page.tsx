@@ -10,6 +10,7 @@ import {
 import { requireAuthorizedUser, UnauthorizedError } from "@/lib/auth-guard";
 import { hasKnownBalance, inBrl, toNumber } from "@/lib/money";
 import { currentRate } from "@/lib/ledger";
+import { isAssetCostCurrency } from "@/lib/engines/asset-valuation";
 import { analyzePortfolioQuant } from "@/lib/engines/quant";
 import {
   fetchAssetHistory,
@@ -98,6 +99,12 @@ export default async function InvestmentsPage({
       .catch(() => []),
   ]);
 
+  const usdt = assets.find((asset) => asset.externalId === "binance-asset-USDT" && asset.currency === "USD");
+  const quoteAge = usdt?.priceAt ? Date.now() - usdt.priceAt.getTime() : Infinity;
+  const usdtUsdPrice = usdt && usdt.currentPrice.gt(0) && quoteAge >= 0 && quoteAge < 24 * 60 * 60 * 1000
+    ? toNumber(usdt.currentPrice)
+    : null;
+
   const goalLinksByAssetId: Record<
     string,
     Array<{ goalName: string; allocationPct: number }>
@@ -136,7 +143,7 @@ export default async function InvestmentsPage({
         institution: asset.institution,
         quantity: toNumber(asset.quantity),
         averagePrice: toNumber(asset.averagePrice),
-        costCurrency: asset.costCurrency === "BRL" || asset.costCurrency === "USD" ? asset.costCurrency : null,
+        costCurrency: isAssetCostCurrency(asset.costCurrency) ? asset.costCurrency : null,
         costKnown: asset.costKnown,
         priceAtIso: asset.priceAt?.toISOString() ?? null,
         currentPrice: toNumber(asset.currentPrice),
@@ -145,6 +152,7 @@ export default async function InvestmentsPage({
       }))}
       checkingCashBrl={checkingCashBrl}
       valuationRate={usdBrlRate}
+      usdtUsdPrice={usdtUsdPrice}
       fixedIncomeIndicators={fixedIncomeIndicators}
       targets={targets.map((t) => ({
         assetClass: t.assetClass,

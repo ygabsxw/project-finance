@@ -314,6 +314,10 @@ function runInvestmentAndGoalChecks() {
   assert.equal(valueAsset(purchase, null).performance, null);
   assert.equal(valueAsset({ ...purchase, currentPrice: 0 }, 5).totalBrl, null);
   assert.equal(valueAsset(purchase, 6).performance?.profit, 100);
+  const tokenCost = { ...purchase, costCurrency: "USDT", averagePrice: 80 };
+  assert.deepEqual(valueAsset(tokenCost, 5, 1.25).performance, { currency: "USDT", profit: 0, returnPct: 0 });
+  assert.equal(valueAsset(tokenCost, 5).performance, null);
+  assert.equal(valueAsset({ ...purchase, averagePrice: 0 }, 5).performance, null);
 
   for (const days of [180, 181, 360, 361, 720, 721, 730, 1095]) {
     const rate = cdbEquivalentPctOfCdi(90, 14.15, days)!;

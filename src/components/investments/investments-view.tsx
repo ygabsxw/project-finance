@@ -64,7 +64,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { valueAsset } from "@/lib/engines/asset-valuation";
+import { valueAsset, type AssetCostCurrency } from "@/lib/engines/asset-valuation";
 import { ASSET_CLASS_LABELS, formatCurrency, formatPercent } from "@/lib/format";
 import type {
   AllocationSuggestionResult,
@@ -91,7 +91,7 @@ export interface AssetRow {
   averagePrice: number;
   currentPrice: number;
   currency: string;
-  costCurrency: "BRL" | "USD" | null;
+  costCurrency: AssetCostCurrency | null;
   costKnown: boolean;
   priceAtIso: string | null;
   isLiquid: boolean;
@@ -116,6 +116,7 @@ interface InvestmentsViewProps {
   assets: AssetRow[];
   checkingCashBrl: number | null;
   valuationRate: number | null;
+  usdtUsdPrice?: number | null;
   fixedIncomeIndicators: AllMarketIndicators | null;
   targets: AllocationTargetRow[];
   quantAnalysis?: PortfolioQuantAnalysis | null;
@@ -138,6 +139,7 @@ export function InvestmentsView({
   assets,
   checkingCashBrl,
   valuationRate,
+  usdtUsdPrice = null,
   fixedIncomeIndicators,
   targets,
   quantAnalysis = null,
@@ -175,7 +177,7 @@ export function InvestmentsView({
   );
   const [institution, setInstitution] = useState("Inter");
   const [quantity, setQuantity] = useState("1");
-  const [costCurrency, setCostCurrency] = useState<"BRL" | "USD">("BRL");
+  const [costCurrency, setCostCurrency] = useState<AssetCostCurrency>("BRL");
   const [assetNotice, setAssetNotice] = useState<string | null>(null);
   const [averagePrice, setAveragePrice] = useState("");
   const [currentPrice, setCurrentPrice] = useState("");
@@ -199,7 +201,7 @@ export function InvestmentsView({
 
   const enrichedAssets = useMemo(() => {
     const withBrl = assets.map((asset) => {
-      const value = valueAsset(asset, valuationRate);
+      const value = valueAsset(asset, valuationRate, usdtUsdPrice);
       return { ...asset, ...value, totalBrl: value.totalBrl ?? Number.NaN };
     });
     const totalInvestedBrl = withBrl.reduce((s, asset) => s + asset.totalBrl, 0);
@@ -214,7 +216,7 @@ export function InvestmentsView({
       totalInvestedBrl,
       totalPortfolioBrl,
     };
-  }, [assets, checkingCashBrl, valuationRate]);
+  }, [assets, checkingCashBrl, valuationRate, usdtUsdPrice]);
   const valuationComplete = Number.isFinite(enrichedAssets.totalPortfolioBrl);
 
   function moneyOrUnavailable(value: number, currency = "BRL") {
@@ -230,6 +232,16 @@ export function InvestmentsView({
     if (privacyMode) return "•••••";
     if (currency !== "BRL" && currency !== "USD") return `${value.toLocaleString("pt-BR")} ${currency}`;
     return formatCurrency(value, currency);
+  }
+
+  function costLabel(asset: AssetRow) {
+    if (!asset.costKnown || !asset.costCurrency) return "Indisponível";
+    return asset.averagePrice === 0 ? "Sem compra" : nativeMoney(asset.averagePrice, asset.costCurrency);
+  }
+
+  function unavailableReturn(asset: AssetRow) {
+    if (!asset.costKnown) return "Sem base de custo";
+    return asset.averagePrice === 0 ? "Sem custo de compra" : "Avaliação pendente";
   }
 
   const currentPercentageByClass = useMemo(() => {
@@ -536,7 +548,7 @@ export function InvestmentsView({
                           )}
                         >
                           {asset.performance && isPositive ? "+" : ""}
-                          {asset.performance ? formatPercent(asset.performance.returnPct) : asset.costKnown ? "Avaliação pendente" : "Sem base de custo"}
+                          {asset.performance ? formatPercent(asset.performance.returnPct) : unavailableReturn(asset)}
                         </div>
                       </div>
                       <ChevronRight className="h-4 w-4 text-muted-foreground/50" />
@@ -627,7 +639,7 @@ export function InvestmentsView({
                           })}
                         </TableCell>
                         <TableCell className="hidden px-2.5 text-right text-sm tabular-nums md:table-cell">
-                          {asset.costKnown && asset.costCurrency ? nativeMoney(asset.averagePrice, asset.costCurrency) : "Indisponível"}
+                          {costLabel(asset)}
                         </TableCell>
                         <TableCell className="px-2.5 text-right text-sm tabular-nums">
                           {asset.currentPrice > 0 ? nativeMoney(asset.currentPrice, asset.currency) : "Indisponível"}
@@ -647,7 +659,7 @@ export function InvestmentsView({
                           </div>
                           <div className="text-xs">
                             {asset.performance && isPositive ? "+" : ""}
-                            {asset.performance ? formatPercent(asset.performance.returnPct) : asset.costKnown ? "Avaliação pendente" : "Sem base de custo"}
+                            {asset.performance ? formatPercent(asset.performance.returnPct) : unavailableReturn(asset)}
                           </div>
                         </TableCell>
                         <TableCell className="px-2.5 text-right text-sm tabular-nums">
@@ -1243,9 +1255,10 @@ export function InvestmentsView({
             {averagePrice.trim() && (
               <label className="flex flex-wrap items-center gap-2 text-sm">
                 Moeda do custo
-                <select className="h-9 rounded-md border border-input bg-background px-2" value={costCurrency} onChange={(event) => setCostCurrency(event.target.value as "BRL" | "USD")}>
+                <select className="h-9 rounded-md border border-input bg-background px-2" value={costCurrency} onChange={(event) => setCostCurrency(event.target.value as AssetCostCurrency)}>
                   <option value="BRL">BRL</option>
                   <option value="USD">USD</option>
+                  <option value="USDT">USDT</option>
                 </select>
               </label>
             )}
@@ -1323,7 +1336,7 @@ export function InvestmentsView({
               <p className="mt-1 text-xs text-muted-foreground">
                 {detailAsset.performance
                   ? `${nativeMoney(detailAsset.performance.profit, detailAsset.performance.currency)} (${formatPercent(detailAsset.performance.returnPct)}) de resultado`
-                  : "Resultado indisponível sem custo ou câmbio compatível."}
+                  : unavailableReturn(detailAsset)}
               </p>
               <p className="mt-1 text-xs text-muted-foreground">
                 {detailAsset.priceAtIso
@@ -1372,7 +1385,7 @@ export function InvestmentsView({
                   Preço Médio
                 </div>
                 <div className="mt-0.5 font-medium tabular-nums">
-                  {detailAsset.costKnown && detailAsset.costCurrency ? nativeMoney(detailAsset.averagePrice, detailAsset.costCurrency) : "Indisponível"}
+                  {costLabel(detailAsset)}
                 </div>
               </div>
               <div className="rounded-lg border border-border/60 p-3">

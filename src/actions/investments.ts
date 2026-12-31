@@ -4,6 +4,7 @@ import { AssetClass } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { requireAuthorizedUser } from "@/lib/auth-guard";
+import { assetCostCurrencies } from "@/lib/engines/asset-valuation";
 import { upsertDailyNetWorthSnapshot } from "@/lib/engines/snapshot";
 import { lookupAssetQuote } from "@/lib/integrations/market-data";
 import { prisma } from "@/lib/prisma";
@@ -15,8 +16,8 @@ const upsertAssetSchema = z.object({
   assetClass: z.nativeEnum(AssetClass),
   institution: z.string().trim().min(1, "Informe a instituição.").max(80),
   quantity: z.coerce.number().finite().nonnegative("Quantidade inválida.").max(9_999_999_999),
-  averagePrice: z.number().positive("Preço médio inválido.").max(9_999_999_999).nullable(),
-  costCurrency: z.enum(["BRL", "USD"]).nullable(),
+  averagePrice: z.number().nonnegative("Preço médio inválido.").max(9_999_999_999).nullable(),
+  costCurrency: z.enum(assetCostCurrencies).nullable(),
   currentPrice: z.coerce.number().finite().nonnegative("Preço atual inválido.").max(9_999_999_999),
   currency: z.string().regex(/^[A-Z]{3}$/),
   isLiquid: z.boolean().default(false),
