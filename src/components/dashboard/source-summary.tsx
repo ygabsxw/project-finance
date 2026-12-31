@@ -38,7 +38,7 @@ export function SourceSummary({
   run: SyncRun | null;
   pending: number;
   stale: boolean;
-  reference: { rate: number; date: Date } | null;
+  reference: { rate: number; date: Date; source?: string } | null;
 }) {
   const parsed = stages.safeParse(run?.stages);
   const delayed = run && Date.now() - +run.startedAt > 12 * 3600000;
@@ -70,7 +70,7 @@ export function SourceSummary({
             ))}
           <p>
             {reference
-              ? `USD/BRL ${reference.rate.toFixed(4)} em ${formatDateBr(reference.date)}`
+              ? `USD/BRL ${reference.rate.toFixed(4)} em ${formatDateBr(reference.date)}${reference.source === "BCB_PTAX_SELL" ? " · PTAX venda" : ""}`
               : "Câmbio indisponível ou desatualizado"}
           </p>
           <p>

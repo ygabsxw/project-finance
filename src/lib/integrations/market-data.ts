@@ -4,6 +4,7 @@ import { z } from "zod";
 import { rateReference } from "@/lib/ledger";
 import { deadlineReader } from "@/lib/integrations/pagination";
 import { fetchCoinGeckoUsdPrices } from "@/lib/integrations/crypto";
+import { fetchPtaxObservation, FX_MAX_AGE_MS, isRecentFxObservation, USD_BRL_CACHE_KEY, type UsdBrlObservation } from "@/lib/integrations/ptax";
 import { prisma } from "@/lib/prisma";
 
 const CACHE_TTL_MS = 60 * 1000;
@@ -54,11 +55,7 @@ function setCached(key: string, value: number, observedAt: Date | null): QuoteOb
 
 const DAY = 24 * 60 * 60 * 1000;
 
-export async function fetchObservedUsdBrlRate(): Promise<{ rate: number; date: Date } | null> {
-  const cacheKey = "FX:USD-BRL";
-  const cached = getCached(cacheKey);
-  if (cached?.observedAt) return { rate: cached.value, date: cached.observedAt };
-
+async function fetchAwesomeUsdBrl(now: Date): Promise<UsdBrlObservation | null> {
   try {
     const response = await fetch(
       "https://economia.awesomeapi.com.br/json/last/USD-BRL",
@@ -67,13 +64,26 @@ export async function fetchObservedUsdBrlRate(): Promise<{ rate: number; date: D
     if (!response.ok) return null;
     const parsed = awesomeApiSchema.parse(await response.json());
     const observedAt = new Date(parsed.USDBRL.timestamp * 1000);
-    const age = Date.now() - observedAt.getTime();
-    if (age < 0 || age >= 4 * DAY) return null;
-    setCached(cacheKey, parsed.USDBRL.bid, observedAt);
-    return { rate: parsed.USDBRL.bid, date: observedAt };
+    if (!isRecentFxObservation(observedAt, now)) return null;
+    return { rate: parsed.USDBRL.bid, observedAt: observedAt.toISOString(), source: "AWESOME_API" };
   } catch {
     return null;
   }
+}
+
+let recentFx: { observation: UsdBrlObservation; expiresAt: number } | undefined;
+
+export async function fetchObservedUsdBrlRate() {
+  const now = new Date();
+  const observation = recentFx && recentFx.expiresAt > now.getTime()
+    && isRecentFxObservation(new Date(recentFx.observation.observedAt), now)
+    ? recentFx.observation
+    : await fetchAwesomeUsdBrl(now) ?? await fetchPtaxObservation(now);
+  if (!observation) return null;
+  if (recentFx?.observation !== observation) {
+    recentFx = { observation, expiresAt: now.getTime() + CACHE_TTL_MS };
+  }
+  return { rate: observation.rate, date: new Date(observation.observedAt), source: observation.source };
 }
 
 export async function fetchUsdBrlRate(): Promise<number> {
@@ -316,6 +326,20 @@ export async function refreshMarketQuotes(): Promise<MarketRefreshSummary> {
     prisma.account.count({ where: { currency: "USD", type: { in: ["CHECKING", "CREDIT_CARD"] } } }),
     prisma.asset.count({ where: { currency: "USD", closedAt: null, quantity: { gt: 0 } } }),
   ]);
+  // FX remains usable for present-day valuation when another source blocks a net-worth snapshot.
+  if (fx) {
+    const payloadJson = { rate: fx.rate, observedAt: fx.date.toISOString(), source: fx.source };
+    const expiresAt = new Date(fx.date.getTime() + FX_MAX_AGE_MS);
+    await prisma.marketIndicatorCache.upsert({
+      where: { key: USD_BRL_CACHE_KEY },
+      create: { key: USD_BRL_CACHE_KEY, payloadJson, expiresAt },
+      update: {},
+    });
+    await prisma.marketIndicatorCache.updateMany({
+      where: { key: USD_BRL_CACHE_KEY, expiresAt: { lte: expiresAt } },
+      data: { payloadJson, expiresAt },
+    });
+  }
   const failed = new Set<string>();
   let updatedAssets = 0;
   const bySymbol = new Map<string, typeof assets>();

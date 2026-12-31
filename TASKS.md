@@ -151,3 +151,9 @@ As correções abaixo foram verificadas no código e em ambiente sintético. Os 
 - [x] Chrome e build de produção isolado. Cadastro de dois autenticadores TOTP simulados, recusa de código errado, UUID divergente e sessões expiradas ou revogadas. As ações de exportar e gravar recusaram solicitações sem sessão, de outra identidade e só com senha. Com AAL2, ambas funcionaram. Após perda dos dois fatores, a exigência de MFA bloqueou a senha isolada. O ensaio administrativo recuperou o acesso e comprovou novo login com fator substituto e MFA obrigatório.
 - [x] Tipos, lint, seis suítes offline e build passaram após os ajustes do A5. Serviços de homologação encerrados. Não houve push, deploy, migração real ou alteração de configuração externa.
 - Fora da homologação local ficaram o projeto hospedado, Pluggy, Binance, IA, cotações, medições de cache dessas fontes e GitHub Actions remoto.
+
+## Fontes em produção
+
+- [x] A sincronização de homologação em produção renovou as cotações das 13 posições. O câmbio e a leitura do inventário Binance falharam nessa execução.
+- [x] Implementar PTAX de venda como fonte alternativa de USD/BRL e preservar a observação cambial quando o snapshot completo estiver pendente. Registrar códigos sanitizados de falha por etapa do inventário Binance. Tipos, lint e testes offline verificados.
+- [ ] Confirmar o câmbio e identificar a causa da falha da Binance no ambiente da Vercel.

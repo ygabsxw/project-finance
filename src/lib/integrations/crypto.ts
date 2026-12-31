@@ -59,6 +59,25 @@ function signBinanceQuery(query: string, apiSecret: string): string {
   return createHmac("sha256", apiSecret).update(query).digest("hex");
 }
 
+const binanceError = z.object({ code: z.number().int() });
+
+export function binanceFailureCode(status: number, payload: unknown) {
+  if (status === 451) return "BINANCE_REGION_RESTRICTED";
+  if (status === 418 || status === 429) return "BINANCE_RATE_LIMIT";
+  const parsed = binanceError.safeParse(payload);
+  if (parsed.success) {
+    if (parsed.data.code === -2015) return "BINANCE_KEY_IP_OR_PERMISSION";
+    if (parsed.data.code === -2014) return "BINANCE_KEY_FORMAT";
+    if (parsed.data.code === -1021) return "BINANCE_CLOCK";
+    if (parsed.data.code === -1022) return "BINANCE_SIGNATURE";
+  }
+  if (status === 403) return "BINANCE_FORBIDDEN";
+  if (status >= 500) return "BINANCE_UPSTREAM";
+  return "BINANCE_READ_FAILED";
+}
+
+class BinanceReadError extends Error {}
+
 async function fetchBinanceSigned(
   path: string,
   apiKey: string,
@@ -74,7 +93,7 @@ async function fetchBinanceSigned(
     signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
     redirect: "error",
   });
-  if (!response.ok) throw new Error("BINANCE_READ_FAILED");
+  if (!response.ok) throw new BinanceReadError(binanceFailureCode(response.status, await response.json().catch(() => null)));
   return response.json();
 }
 
@@ -150,6 +169,7 @@ export interface CryptoSyncSummary {
   pricesUpdated: number;
   missingPrices: number;
   durationMs: number;
+  inventoryErrors?: string[];
 }
 
 export async function readBinanceInventory(
@@ -174,7 +194,16 @@ export async function readBinanceInventory(
 
   if (spot.status !== "fulfilled" || flexible.status !== "fulfilled" || locked.status !== "fulfilled") {
     // A partial sum is not a replacement for an existing combined position.
-    return { complete: false as const, pages };
+    const errors = Object.entries({ spot, flexible, locked }).flatMap(([stage, result]) => {
+      if (result.status === "fulfilled") return [];
+      const reason = result.reason;
+      const code = reason instanceof BinanceReadError ? reason.message
+        : reason instanceof z.ZodError ? "BINANCE_RESPONSE_INVALID"
+        : reason instanceof Error && ["TimeoutError", "AbortError"].includes(reason.name) ? "BINANCE_TIMEOUT"
+        : "BINANCE_READ_FAILED";
+      return [`${stage}:${code}`];
+    });
+    return { complete: false as const, pages, errors };
   }
 
   const balances = new Map<string, Prisma.Decimal>();
@@ -322,6 +351,7 @@ export async function syncBinanceAndCryptoPrices(): Promise<CryptoSyncSummary> {
     binanceState: inventory === null ? "DISABLED" : inventory.complete ? "SUCCESS" : inventory.pages ? "PARTIAL" : "FAILED",
     observedAt: inventory?.complete ? observedAt.toISOString() : undefined,
     pages: inventory?.pages ?? 0,
+    inventoryErrors: inventory && !inventory.complete ? inventory.errors : undefined,
     assetsSynced,
     pricesUpdated,
     missingPrices,

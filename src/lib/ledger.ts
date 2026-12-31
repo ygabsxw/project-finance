@@ -2,14 +2,25 @@ import { cache } from "react";
 import type { Prisma } from "@prisma/client";
 import { bookedBrl, competence, internalCategories, monthKey, monthStart, toNumber } from "./money";
 import { reopenedIds } from "./engines/reconciliation";
+import { isRecentFxObservation, USD_BRL_CACHE_KEY, usdBrlObservationSchema } from "./integrations/ptax";
 import { prisma } from "./prisma";
 
 export async function rateReference(at = new Date()) {
-  const snap = await prisma.netWorthSnapshot.findFirst({
+  const [snap, cached] = await Promise.all([prisma.netWorthSnapshot.findFirst({
     where: { date: { lte: at }, fxDate: { lte: at }, usdBrlRate: { gt: 0 } },
     orderBy: [{ fxDate: "desc" }, { date: "desc" }],
     select: { fxDate: true, usdBrlRate: true },
-  });
+  }), prisma.marketIndicatorCache.findUnique({
+    where: { key: USD_BRL_CACHE_KEY },
+    select: { payloadJson: true },
+  })]);
+  const parsed = usdBrlObservationSchema.safeParse(cached?.payloadJson);
+  if (parsed.success) {
+    const date = new Date(parsed.data.observedAt);
+    if (isRecentFxObservation(date, at) && (!snap?.fxDate || date >= snap.fxDate)) {
+      return { rate: parsed.data.rate, date, source: parsed.data.source };
+    }
+  }
   return snap?.usdBrlRate && snap.fxDate ? { rate: toNumber(snap.usdBrlRate), date: snap.fxDate } : null;
 }
 

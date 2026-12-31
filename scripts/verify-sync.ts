@@ -3,11 +3,23 @@ import { RecurrenceType, TransactionType } from "@prisma/client";
 import { z } from "zod";
 import { classificationClues, classifyTransaction, preserveManualClassification } from "../src/lib/engines/classifier";
 import { allowsDailySnapshot } from "../src/lib/engines/sync-orchestrator";
-import { readBinanceInventory } from "../src/lib/integrations/crypto";
+import { binanceFailureCode, readBinanceInventory } from "../src/lib/integrations/crypto";
 import { readCursorPages, readNumberedPages } from "../src/lib/integrations/pagination";
 import { pluggyMonetaryValues } from "../src/lib/integrations/pluggy";
 
+import { selectPtaxObservation } from "../src/lib/integrations/ptax";
+
 async function main() {
+  const cutoff = new Date("2026-12-23T00:00:00Z");
+  assert.deepEqual(selectPtaxObservation({ value: [
+    { cotacaoVenda: 4.1, dataHoraCotacao: "2026-12-19 10:00:00.000" },
+    { cotacaoVenda: 4.2, dataHoraCotacao: "2026-12-22 13:00:00.000" },
+    { cotacaoVenda: 4.3, dataHoraCotacao: "2026-12-23 10:00:00.000" },
+  ] }, cutoff), { rate: 4.2, observedAt: "2026-12-22T16:00:00.000Z", source: "BCB_PTAX_SELL" });
+  assert.equal(selectPtaxObservation({ value: [] }, cutoff), null);
+  assert.equal(binanceFailureCode(451, { msg: "provider response" }), "BINANCE_REGION_RESTRICTED");
+  assert.equal(binanceFailureCode(401, { code: -2015 }), "BINANCE_KEY_IP_OR_PERMISSION");
+  assert.equal(binanceFailureCode(403, { msg: "provider response" }), "BINANCE_FORBIDDEN");
   const date = new Date("2026-12-23T12:00:00.000Z");
   const transaction = { accountId: "one", institution: "Synthetic Bank", date, amount: 50,
     type: TransactionType.EXPENSE, description: "Pix mercado", rawDescription: "PIX MERCADO" };

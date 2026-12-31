@@ -133,6 +133,7 @@ export async function runFullSync(): Promise<FullSyncSummary> {
         : null;
       addStage("binance", result.binanceState, start, {
         observedAt: result.observedAt, pages: result.pages,
+        code: result.inventoryErrors?.join(","),
         accounts: walletId ? [{
           accountId: walletId,
           state: result.binanceState === "SUCCESS" ? "SUCCESS" : "FAILED",
