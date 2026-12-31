@@ -95,7 +95,7 @@ function runClassifierTests() {
   assert.equal(interIncomeResult.ruleId, null);
   assert.match(interIncomeResult.explanation, /Pix.*Inter/);
 
-  // 3. Deduplicação de transferência interna Itaú -> Inter dentro de 24h
+  // 3. Mesmo valor e intervalo curto não confirmam uma transferência
   const transferOutDate = new Date("2026-12-07T14:00:00.000Z");
   const transferInDate = new Date("2026-12-07T16:30:00.000Z");
 
@@ -120,8 +120,8 @@ function runClassifierTests() {
     ],
   );
 
-  assert.equal(outResult.isInternalTransfer, true);
-  assert.equal(outResult.category, "Transferência Interna");
+  assert.equal(outResult.isInternalTransfer, false);
+  assert.notEqual(outResult.category, "Transferência Interna");
 
   // 4. Deduplicação de pagamento de fatura
   const invoiceResult = classifyTransaction(
@@ -208,6 +208,7 @@ function runAdvisorTests() {
       { category: "Transporte", monthlyLimit: 200 }, // 85% -> warning
     ],
     transactions: [
+      { date: new Date("2026-09-10T12:00:00.000Z"), amount: 720, type: TransactionType.EXPENSE, category: "Alimentação", isInternalTransfer: false },
       {
         date: new Date("2026-10-10T12:00:00.000Z"),
         amount: 1000,
@@ -290,15 +291,13 @@ function runAdvisorTests() {
     assets: [],
     allocationTargets: [],
     budgetLimits: [],
-    transactions: [
-      {
-        date: refDate,
+    transactions: [9,10,11].map(month=>({
+        date: new Date(Date.UTC(2026,month-1,10)),
         amount: 1000,
         type: TransactionType.EXPENSE,
         category: "Geral",
         isInternalTransfer: false,
-      },
-    ],
+      })),
     usdBrlRate: 5.5,
     referenceDate: refDate,
   });
@@ -318,15 +317,13 @@ function runAdvisorTests() {
     assets: [],
     allocationTargets: [],
     budgetLimits: [],
-    transactions: [
-      {
-        date: refDate,
+    transactions: [9,10,11].map(month=>({
+        date: new Date(Date.UTC(2026,month-1,10)),
         amount: 1000,
         type: TransactionType.EXPENSE,
         category: "Geral",
         isInternalTransfer: false,
-      },
-    ],
+      })),
     usdBrlRate: 5.5,
     referenceDate: refDate,
   });
@@ -342,7 +339,7 @@ function runSnapshotUnitTests() {
   const breakdown = computeNetWorthBreakdown(
     [
       { type: AccountType.CHECKING, balance: "3000.00", currency: "BRL" },
-      { type: AccountType.CREDIT_CARD, balance: "-1200.00", currency: "BRL" },
+      { type: AccountType.CREDIT_CARD, balance: "1200.00", currency: "BRL" },
     ],
     [
       {
@@ -371,8 +368,9 @@ function runSnapshotUnitTests() {
   assert.equal(breakdown.fixedIncomeBrl, 10000);
   assert.equal(breakdown.equitiesBrl, 1000);
   assert.equal(breakdown.cryptoBrl, 25000);
-  assert.equal(breakdown.totalBrl, 39000);
-  assert.equal(breakdown.totalUsd, 7800);
+  assert.equal(breakdown.grossBrl, 39000);
+  assert.equal(breakdown.totalBrl, 37800);
+  assert.equal(breakdown.totalUsd, 7560);
 
   console.log("✔ Testes unitários do snapshot.ts aprovados");
 }

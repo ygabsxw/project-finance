@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { classifyTransaction } from "./engines/classifier";
 import { prisma } from "./prisma";
 
 const field = z.string().trim().min(1).max(180).refine(s=>!/^\s*[=+@-]|[\x00-\x1F<>]/.test(s));
@@ -54,8 +55,9 @@ export function parseFile(input:unknown,currency:string){
   }
   if(!lines.length || lines.length>1000)throw new Error("Quantidade inválida");
   const seen=new Set<string>();
+  const fileHash=digest(clean);
   return lines.map((item,i)=>{
-    const externalId=kind.toLowerCase()+"-"+digest([accountId,item.id??[digest(clean),i]]);
+    const externalId=kind.toLowerCase()+"-"+digest([accountId,item.id??[fileHash,i]]);
     if(seen.has(externalId))throw new Error("Identidade repetida no arquivo");
     seen.add(externalId);
     return {...item,externalId};
@@ -69,6 +71,7 @@ export async function processFile(input:unknown,commit=false) {
   const dates=lines.map(r=>Date.parse(r.date));
   return prisma.$transaction(async db=>{
     if(commit) await db.$executeRaw`SELECT pg_advisory_xact_lock(9823403)`;
+    const rules=await db.classificationRule.findMany({where:{isActive:true},orderBy:{priority:"desc"}});
     const current=await db.transaction.findMany({where:{accountId:account.id,OR:[
       {externalId:{in:lines.map(l=>l.externalId)}},
       {date:{gte:new Date(Math.min(...dates)-3*86400000),lt:new Date(Math.max(...dates)+4*86400000)}},
@@ -81,11 +84,13 @@ export async function processFile(input:unknown,commit=false) {
       const date=new Date(l.date+"T12:00:00Z");
       if(old && (Number(old.amount)!==amount || old.type!==type || old.date.toISOString().slice(0,10)!==l.date || old.rawDescription!==l.description))
         throw new Error("Identidade conflitante");
-      const ambiguous=!l.id || current.some(r=>r.type===type && Math.abs(+r.date- +date)<=3*86400000 && Math.abs(Number(r.settledAmount??r.amount))===amount);
+      const classified=classifyTransaction({accountId:account.id,institution:account.institution,date,amount,type,
+        description:l.description,rawDescription:l.description},rules);
+      const possibleTransfer=!classified.isInternalTransfer && (/mesma titularidade|conta pr[oó]pria|entre contas|transfer[eê]ncia interna|same person transfer/i.test(l.description) || /fatura|card payment/i.test(l.description) || account.type==="CREDIT_CARD" && type==="INCOME");
+      const ambiguous=!l.id || possibleTransfer || current.some(r=>r.type===type && Math.abs(+r.date- +date)<=3*86400000 && Math.abs(Number(r.settledAmount??r.amount))===amount);
       return {date,accountId:account.id,externalId:l.externalId,source:parsed.kind,type,amount,
         originalAmount:amount,originalCurrency:account.currency,settledAmount:amount,accountCurrency:account.currency,
-        category:"Outros",description:l.description,rawDescription:l.description,
-        explanation:"Extrato importado pelo titular", reconciliation:old?"EXISTING":"PENDING" as string, ambiguous};
+        ...classified,description:l.description,rawDescription:l.description, reconciliation:old?"EXISTING":"PENDING" as string, ambiguous};
     });
     const fresh=rows.filter(r=>r.reconciliation!=="EXISTING");
     if(commit && fresh.length) await db.transaction.createMany({data:fresh.map(({ambiguous,...r})=>({

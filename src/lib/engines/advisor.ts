@@ -68,7 +68,7 @@ export interface AdvisorInput {
   allocationTargets: AdvisorAllocationTargetInput[];
   budgetLimits: AdvisorBudgetLimitInput[];
   transactions: AdvisorTransactionInput[];
-  usdBrlRate: number;
+  usdBrlRate: number | null;
   referenceDate?: Date;
   incomplete?: boolean;
   obligationsBrl?: number;
@@ -116,7 +116,7 @@ const SEVERITY_RANK: Record<RecommendationSeverity, number> = {
   success: 3,
 };
 
-function convertToBrl(amount: number, currency: string, usdBrlRate: number): number {
+function convertToBrl(amount: number, currency: string, usdBrlRate: number | null): number {
   return inBrl(amount, currency, usdBrlRate) ?? 0;
 }
 
@@ -140,7 +140,7 @@ function computeMonthlyAverageExpenses(
   const threeMonthsAgo = new Date(
     Date.UTC(
       referenceDate.getUTCFullYear(),
-      referenceDate.getUTCMonth() - 2,
+      referenceDate.getUTCMonth() - 3,
       1,
       0,
       0,
@@ -156,7 +156,7 @@ function computeMonthlyAverageExpenses(
       tx.type !== TransactionType.EXPENSE ||
       tx.isInternalTransfer ||
       tx.date < threeMonthsAgo ||
-      tx.date > referenceDate
+      tx.date >= new Date(Date.UTC(referenceDate.getUTCFullYear(),referenceDate.getUTCMonth(),1))
     ) {
       continue;
     }
@@ -166,7 +166,7 @@ function computeMonthlyAverageExpenses(
     expensesByMonth.set(key, current + Math.abs(toNumber(tx.amount)));
   }
 
-  if (expensesByMonth.size === 0) {
+  if (expensesByMonth.size !== 3) {
     return 0;
   }
 
@@ -174,7 +174,7 @@ function computeMonthlyAverageExpenses(
     (sum, val) => sum + val,
     0,
   );
-  return totalExpenses / Math.min(3, expensesByMonth.size);
+  return totalExpenses / 3;
 }
 
 /**
@@ -474,7 +474,11 @@ export function generateRecommendations(input: AdvisorInput): AdvisorOutput {
     }
   }
 
-  if (incomplete || monthsCovered === null) recommendations.length = 0;
+  if (incomplete) recommendations.length = 0;
+  else if (monthsCovered === null) {
+    const alerts = recommendations.filter(item => item.type === "BUDGET_ALERT");
+    recommendations.splice(0, recommendations.length, ...alerts);
+  }
   recommendations.sort(
     (a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity],
   );

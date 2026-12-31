@@ -19,14 +19,15 @@ export async function closingReport(db:Client, {month,entries}:CloseInput) {
   const from = new Date(month+"-01T00:00:00Z");
   const until = monthStart(from,1);
   const accounts = await db.account.findMany({
-    where:{type:{in:["CHECKING","CREDIT_CARD"]}}, orderBy:{id:"asc"},
+    orderBy:{id:"asc"},
     include:{transactions:{where:{date:{gte:monthStart(from,-1),lt:until},
       reconciliation:{in:["PENDING","CONFIRMED"]}},orderBy:{id:"asc"}}},
   });
   let incomeBrl = 0, expenseBrl = 0, pending = 0;
   const evidence:string[] = [];
-  const rows = accounts.map(account=>{
-    const input = entries.find(e=>e.id===account.id) ?? {id:account.id,opening:null,closing:null,adjustment:0,reason:""};
+  const allRows = accounts.map(account=>{
+    const item = entries.find(e=>e.id===account.id);
+    const input = {id:account.id,opening:item?.opening??null,closing:item?.closing??null,adjustment:item?.adjustment??0,reason:item?.reason??""};
     let income = 0, expense = 0, transfers = 0, unresolved = 0;
     const movements = [];
     for(const event of account.transactions) {
@@ -56,6 +57,7 @@ export async function closingReport(db:Client, {month,entries}:CloseInput) {
     return { ...input,name:account.name, currency:account.currency,ownership:account.ownership,type:account.type,
       income,expense,transfers,unresolved,expected,difference,movements };
   });
+  const rows=allRows.filter(row=>row.type==="CHECKING" || row.type==="CREDIT_CARD" || row.movements.length>0);
   const detail = {month,rows,incomeBrl,expenseBrl,pending,evidence:fingerprint(evidence)};
   const final = until<=new Date() && rows.length>0 && pending===0 && rows.every(row=>row.unresolved===0 && row.difference===0);
   return {detail,final,fingerprint:fingerprint(detail)};

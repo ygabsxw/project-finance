@@ -55,10 +55,13 @@ function matchesText(value: string, needle: string) {
   return value.toLocaleLowerCase("pt-BR").includes(needle.toLocaleLowerCase("pt-BR"));
 }
 
-function ledgerLink(first: Date, monthsBack: number, type?: TransactionType) {
+function ledgerLink(first: Date, monthsBack: number, type?: TransactionType, category?:string, text?:string) {
   const query = new URLSearchParams({ personal: "1" });
   if (type) query.set("type", type);
-  if (monthsBack === 1) query.set("month", first.toISOString().slice(0, 7));
+  query.set("month", first.toISOString().slice(0, 7));
+  query.set("months", String(monthsBack));
+  if(category)query.set("containsCategory",category);
+  if(text)query.set("containsText",text);
   return `/transacoes?${query}`;
 }
 
@@ -87,7 +90,7 @@ function buildFinanceTools(addSource: (source: ChatSource) => void) {
         }
 
         const total = Array.from(categories.values()).reduce((sum, item) => sum + item.cents, 0);
-        addSource({ label: "Conferir despesas pessoais", href: ledgerLink(first, monthsBack, TransactionType.EXPENSE) });
+        addSource({ label: "Conferir despesas pessoais", href: ledgerLink(first, monthsBack, TransactionType.EXPENSE, category) });
         return {
           firstCompetence: first.toISOString().slice(0, 7),
           monthsBack,
@@ -126,7 +129,7 @@ function buildFinanceTools(addSource: (source: ChatSource) => void) {
           periods.set(tx.period, period);
         }
 
-        addSource({ label: "Abrir extrato pessoal", href: ledgerLink(first, monthsBack, type) });
+        addSource({ label: "Abrir extrato pessoal", href: ledgerLink(first, monthsBack, type, category, query) });
         return {
           firstCompetence: first.toISOString().slice(0, 7),
           monthsBack,

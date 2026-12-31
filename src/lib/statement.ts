@@ -1,7 +1,6 @@
 import { RecurrenceType, type Prisma } from "@prisma/client";
 import { z } from "zod";
-import { prisma } from "./prisma";
-import { bookedBrl, internalCategories, monthStart, settlement, toNumber } from "./money";
+import { bookedBrl, competence, monthKey, internalCategories, monthStart, settlement, toNumber } from "./money";
 import { personalLedger } from "./ledger";
 
 const month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
@@ -10,6 +9,7 @@ export const statementSchema = z.object({
   q: z.string().max(160).optional(), account:filter, category:filter,
   type:z.enum(["INCOME","EXPENSE"]).optional(), recurrence:z.nativeEnum(RecurrenceType).optional(),
   personal:z.literal("1").optional(), internal:z.literal("0").optional(),
+  months:z.coerce.number().int().min(1).max(12).optional(), containsCategory:filter,containsText:filter,
   month:month.optional(), days:z.enum(["30","90"]).optional(),
   page:z.coerce.number().int().min(1).max(1000000).default(1),
   sort:z.enum(["dateIso","amount","accountName","category","description"]).default("dateIso"),
@@ -28,8 +28,12 @@ export async function statementQuery(filters: StatementFilters) {
     ...(personal ? {account:{ownership:"PERSONAL"},reconciliation:"CONFIRMED"}:{}),
   };
   if (start && personal) {
-    const {rows} = await personalLedger(start,monthStart(start,1));
-    where.id = {in:rows.map(r=>r.id)};
+    const {rows} = await personalLedger(start,monthStart(start,filters.months??1));
+    const matches=(s:string,needle:string)=>s.toLocaleLowerCase("pt-BR").includes(needle.toLocaleLowerCase("pt-BR"));
+    where.id = {in:rows.filter(r=>
+      (!filters.containsCategory || matches(r.category,filters.containsCategory)) &&
+      (!filters.containsText || matches(r.description,filters.containsText) || matches(r.category,filters.containsText))
+    ).map(r=>r.id)};
   } else if(start) where.date = {gte:start,lt:monthStart(start,1)};
   else if(days) where.date = {gte:new Date(Date.now()-Number(days)*86400000),lte:new Date()};
   if(q) {
@@ -45,6 +49,8 @@ export function statementRow(tx: Prisma.TransactionGetPayload<{include:{account:
   return {
     id:tx.id,accountId:tx.accountId,accountName:tx.account.name,institution:tx.account.institution,
     accountType:tx.account.type,currency:tx.accountCurrency ?? tx.account.currency,dateIso:tx.date.toISOString(),
+    period:monthKey(competence(tx.date,tx.type,tx.category,tx.account.ownership)),
+    version:tx.updatedAt.toISOString(),settled:settlement(tx),canComplete:tx.reconciliation==="CONFIRMED"&&!tx.matchedAt,
     amount:settlement(tx) ?? Math.abs(toNumber(tx.amount)),amountBrl:bookedBrl(tx),
     original:tx.originalAmount && tx.originalCurrency ? tx.originalAmount.toFixed(2)+" "+tx.originalCurrency : null,
     rate:tx.fxRate && tx.fxDate && tx.fxSource ? tx.fxRate.toString()+" · "+tx.fxDate.toISOString().slice(0,10)+" · "+tx.fxSource : null,

@@ -54,7 +54,7 @@ export default async function DashboardHomePage() {
   const transactions = flow.rows.map(tx=>({...tx, date:tx.effectiveDate, amount:tx.amountBrl}));
   const advisorOutput = generateRecommendations({
     accounts:accounts.filter(a=>a.ownership==="PERSONAL"), assets, allocationTargets, budgetLimits,
-    transactions, usdBrlRate:rate ?? Number.NaN, indicators, obligationsBrl:worth.liabilitiesBrl,
+    transactions, usdBrlRate:rate, indicators, obligationsBrl:worth.liabilitiesBrl,
     incomplete: !worth.complete || flow.pending>0,
     committedBrl: assets.reduce((sum,a)=> sum + (a.isLiquid ? (inBrl(a.quantity.mul(a.currentPrice),a.currency,rate) ?? 0)
       * a.goalLinks.reduce((pct,l)=>pct+toNumber(l.allocationPct),0)/100 : 0),0),

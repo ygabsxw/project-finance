@@ -53,6 +53,7 @@ export function QuickTransactionDialog({
     new Date().toLocaleDateString("en-CA"),
   );
   const [description, setDescription] = useState("");
+  const [fx,setFx]=useState("");
   const [category, setCategory] = useState("");
 
   useEffect(() => {
@@ -79,12 +80,14 @@ export function QuickTransactionDialog({
           accountId,
           date,
           amount: Number(amount),
+          fxRate:fx?Number(fx):undefined,
           type,
           description: description.trim(),
           category: category.trim() || undefined,
         });
 
         setAmount("");
+        setFx("");
         setDescription("");
         setCategory("");
         onOpenChange(false);
@@ -137,7 +140,7 @@ export function QuickTransactionDialog({
 
             <div className="min-w-0 space-y-1">
               <label htmlFor="quick-account" className="text-xs font-medium">Conta / Cartão</label>
-              <Select value={accountId} onValueChange={setAccountId}>
+              <Select value={accountId} onValueChange={v=>{setAccountId(v);setFx("");}}>
                 <SelectTrigger id="quick-account" className="w-full min-w-0">
                   <SelectValue placeholder="Selecione a conta" />
                 </SelectTrigger>
@@ -177,6 +180,7 @@ export function QuickTransactionDialog({
             </div>
           </div>
 
+          {accounts.find(a=>a.id===accountId)?.currency==="USD" && <label className="block text-xs">R$ por USD na data do gasto<Input type="number" step="any" min="0.000001" value={fx} onChange={e=>setFx(e.target.value)} required/></label>}
           <div className="space-y-1">
             <label htmlFor="quick-description" className="text-xs font-medium">Descrição / Estabelecimento</label>
             <Input id="quick-description"

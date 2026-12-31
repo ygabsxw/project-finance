@@ -52,7 +52,7 @@ export interface Booking {
 // A legacy bank import may have silently stored the purchase currency instead of settlement.
 export function settlement(tx: Booking) {
   const currency = tx.accountCurrency ?? tx.account.currency;
-  if (tx.settledAmount == null && (tx.originalCurrency && tx.originalCurrency !== currency ||
+  if (tx.settledAmount == null && ((tx.originalCurrency || tx.source !== "LEGACY" && tx.source !== "MANUAL") && tx.originalCurrency !== currency ||
       tx.source === "LEGACY" && tx.externalId?.startsWith("pluggy-"))) return null;
   return Math.abs(toNumber(tx.settledAmount ?? tx.amount));
 }

@@ -41,7 +41,8 @@ export function calendar(now:Date, accounts:Account[], txs:Transaction[], goals:
     const future = iso(tx.date)>iso(start);
     if(!future && (!tx.isRecurring || seen.has(key))) continue;
     seen.add(key);
-    const date = future ? tx.date : dayOfMonth(tx.date,tx.date.getUTCDate(),1);
+    const date = future ? tx.date : next(tx.date.getUTCDate());
+    if(!future && iso(tx.date)===iso(date)) continue;
     if(date<start || date>=end) continue;
     const amount = bookedBrl({...tx,account});
     if(amount===null) {gaps.push(tx.description+" sem conversão");continue;}

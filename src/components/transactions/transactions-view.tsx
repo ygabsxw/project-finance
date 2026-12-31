@@ -23,10 +23,10 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { exportStatement } from "@/actions/statement";
+import { completeSettlement, exportStatement } from "@/actions/statement";
 import type { StatementFilters, statementRow } from "@/lib/statement";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useMemo, useState, useTransition } from "react";
+import { useCallback, useEffect, useMemo, useState, useTransition } from "react";
 import {
   createManualTransactionAction,
   createRuleFromTransactionAction,
@@ -138,23 +138,23 @@ export function TransactionsView({
   const periodFilter = filters.month ? "MONTH:"+filters.month : filters.days ? "LAST_"+filters.days : "ALL";
   const showInternal = !filters.personal && !filters.internal;
   const sorting: SortingState = [{id:filters.sort,desc:filters.direction==="desc"}];
-  function change(values:Record<string,string>) {
+  const change = useCallback((values:Record<string,string>)=>{
     const next = new URLSearchParams(params);
     next.delete("page");
     for(const [key,value] of Object.entries(values)){
       if(value && value!=="ALL") next.set(key,value); else next.delete(key);
     }
     startTransition(()=>router.replace("/transacoes?"+next,{scroll:false}));
-  }
+  },[params,router]);
   function setPeriodFilter(value:string){
-    change({month:value==="CURRENT_MONTH"?new Date().toISOString().slice(0,7):value.startsWith("MONTH:")?value.slice(6):"", days:value.startsWith("LAST_")?value.slice(5):""});
+    change({months:"",month:value==="CURRENT_MONTH"?new Date().toISOString().slice(0,7):value.startsWith("MONTH:")?value.slice(6):"", days:value.startsWith("LAST_")?value.slice(5):""});
   }
   useEffect(()=>{setSearch(filters.q ?? "");},[filters.q]);
   useEffect(()=>{
     if(search===(filters.q ?? "")) return;
     const timer = window.setTimeout(()=>change({q:search}),350);
     return ()=>window.clearTimeout(timer);
-  },[search,params]);
+  },[search,change,filters.q]);
 
   // Inline edit state
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -177,6 +177,7 @@ export function TransactionsView({
   const [newTxDate, setNewTxDate] = useState(
     new Date().toISOString().slice(0, 10),
   );
+  const [newFx,setNewFx] = useState("");
   const [newTxAmount, setNewTxAmount] = useState("");
   const [newTxType, setNewTxType] = useState<TransactionType>(
     TransactionType.EXPENSE,
@@ -215,7 +216,7 @@ export function TransactionsView({
     if (categoryFilter !== "ALL") count += 1;
     if (recurrenceFilter !== "ALL") count += 1;
     if (periodFilter !== "ALL") count += 1;
-    if (showInternal) count += 1;
+    if (!showInternal) count += 1;
     return count;
   }, [
     accountFilter,
@@ -430,12 +431,14 @@ export function TransactionsView({
           accountId: newTxAccountId,
           date: newTxDate,
           amount: Number(newTxAmount),
+          fxRate: newFx ? Number(newFx) : undefined,
           type: newTxType,
           description: newTxDescription,
           category: newTxCategory || undefined,
           explanation: newTxExplanation || undefined,
         });
         setNewTxOpen(false);
+        setNewFx("");
         setNewTxAmount("");
         setNewTxDescription("");
         setNewTxCategory("");
@@ -797,8 +800,7 @@ export function TransactionsView({
                   "Categoria",
                   "Recorrência",
                   "Transferência Interna",
-                  "Valor",
-                  "Moeda",
+                  "Liquidação", "Moeda da conta", "Original", "BRL", "Competência", "Conferência",
                   "Explicação",
                 ],
                 (await exportStatement(filters)).map((tx) => [
@@ -810,8 +812,7 @@ export function TransactionsView({
                   tx.category,
                   RECURRENCE_LABELS[tx.recurrenceType],
                   tx.isInternalTransfer ? "Sim" : "Não",
-                  tx.amount.toFixed(2).replace(".", ","),
-                  tx.currency,
+                  tx.settled?.toFixed(2).replace(".", ","), tx.currency, tx.original, tx.amountBrl, tx.period, tx.pending ? "Pendente":"Confirmado",
                   tx.explanation,
                 ]),
               )
@@ -837,6 +838,7 @@ export function TransactionsView({
         <a href="/importar">Importar CSV ou OFX</a><a href="/revisao">Revisar correspondências</a>
         <a href="/transacoes">Limpar filtros</a>
       </div>
+      {filters.months && <p className="text-sm">Período de {filters.months} meses desde {filters.month} · {filters.containsCategory} {filters.containsText}</p>}
       {filters.personal && <p className="text-xs text-muted-foreground">Recorte pessoal por competência em UTC. Exclui benefícios, terceiros, transferências, faturas pagas e pendências. Salários desde o dia 25 contam no próximo mês.</p>}
       {probableInvoicePayments.length > 0 ? (
         <Card className="border-amber-500/40 bg-amber-500/5">
@@ -1248,7 +1250,7 @@ export function TransactionsView({
                 <label className="text-xs font-medium">Conta</label>
                 <Select
                   value={newTxAccountId}
-                  onValueChange={setNewTxAccountId}
+                  onValueChange={v=>{setNewTxAccountId(v);setNewFx("");}}
                 >
                   <SelectTrigger>
                     <SelectValue />
@@ -1309,6 +1311,7 @@ export function TransactionsView({
               </div>
             </div>
 
+                {accounts.find(a=>a.id===newTxAccountId)?.currency==="USD" && <label className="block text-xs">R$ por USD na data do gasto<Input type="number" step="any" min="0.000001" value={newFx} onChange={e=>setNewFx(e.target.value)} required/></label>}
             <div className="space-y-1">
               <label className="text-xs font-medium">Descrição</label>
               <Input
@@ -1625,7 +1628,7 @@ export function TransactionsView({
               <div className="min-w-0 space-y-1">
                 <div className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
                   {formatDateBr(detailTx.dateIso)} · {detailTx.institution} · {detailTx.source}
-                  <br />Registro {detailTx.amount} {detailTx.currency} {detailTx.original && " · Original "+detailTx.original}
+                  <br />Liquidação {detailTx.settled === null ? "pendente" : detailTx.settled+" "+detailTx.currency} {detailTx.original && " · Original "+detailTx.original}
                   {detailTx.rate && " · Câmbio "+detailTx.rate}
                 </div>
                 <div
@@ -1658,6 +1661,21 @@ export function TransactionsView({
             </div>
 
             <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
+              {detailTx.canComplete && <details>
+                <summary className="cursor-pointer text-sm text-gold">Conferir liquidação e câmbio</summary>
+                <form className="mt-3 space-y-2 text-sm" action={async data=>{
+                  const ok=await completeSettlement({id:detailTx.id,version:detailTx.version,settled:data.get("settled"),fxDate:data.get("fxDate")||undefined,fxRate:data.get("fxRate")||undefined});
+                  if(ok){setDetailTx(null);router.refresh();}else setFormError("Confira os valores e atualize o extrato.");
+                }}>
+                  <label>Liquidado em {detailTx.currency}<Input type="number" name="settled" min="0.01" step="0.01" defaultValue={detailTx.settled??""} required/></label>
+                  {detailTx.currency==="USD" && <>
+                    <label>Reais por dólar<Input type="number" min="0.000001" step="any" name="fxRate" required/></label>
+                    <label>Data do câmbio<Input type="date" name="fxDate" defaultValue={detailTx.dateIso.slice(0,10)} required/></label>
+                  </>}
+                  <Button size="sm">Registrar conferência</Button>
+                  {formError && <p role="alert">{formError}</p>}
+                </form>
+              </details>}
               {detailEditing ? (
                 <form onSubmit={handleSaveDetailEdit} className="space-y-3">
                   <div className="space-y-1">
