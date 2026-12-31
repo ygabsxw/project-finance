@@ -46,6 +46,11 @@ function utcMidnight(daysAgo: number): Date {
 }
 
 async function main() {
+  const url = new URL(process.env.DATABASE_URL ?? "");
+  if (process.env.VAULT_DEMO !== "1" || !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
+    || url.pathname !== "/vault_demo" || url.searchParams.has("host")) {
+    throw new Error("A demonstração exige um banco local isolado chamado vault_demo.");
+  }
   console.log("Iniciando seed de dados fictícios...");
 
   // 1. Contas (Itaú CC, Inter CC, Inter Cartão, Binance)
@@ -714,8 +719,8 @@ async function main() {
 }
 
 main()
-  .catch((error) => {
-    console.error("Erro ao executar seed:", error);
+  .catch(() => {
+    console.error("Demonstração não executada. Confira VAULT_DEMO e o banco local vault_demo.");
     process.exit(1);
   })
   .finally(async () => {
