@@ -108,12 +108,43 @@
 - [x] **8.2 Metas & Projetos (`v0.13.0`):** Models `FinancialGoal` + `GoalAssetLink` com RLS, engine de Goal-Based Investing (Selic/CDI/IPCA/IR regressivo/Glide Path), rota `/metas`, simulador *E se?*, vinculação híbrida de ativos, barra mobile com 5 ícones (`Metas` na base e `Ajustes` no menu lateral + Home) e integração no Vault AI.
 
 ## Vault Wealth • revisão de 31/12/2026
-- [x] Partida em 7cd06e0 (0.13.1), sem commits posteriores. Integração local em `vault-improvements`. Worktrees de sincronização, privacidade e análises isoladas.
-- [ ] P0 • Núcleo e contenção (B1–B5). Migração aditiva preserva eventos e snapshots legados. Registrar separadamente liquidação, moeda, referência, decisões, execuções e revisões. Tornar opcionais apenas os campos de conversão de snapshots para admitir BRL sem inventar USD. Sem inferência retroativa de custo.
-- [ ] P1 • Fechamento, explicações, proteção, operação e jornadas (A1–A5, A9–A15).
-- [ ] P2 • Calendário, variação, conferência CSV/OFX, análises e comparação de metas (A6–A8).
-- [x] B1/B5 • Contratos, competência UTC, liquidação e patrimônio. Testes offline de F01–03 e F07, janelas e ausência de histórico. No PostgreSQL 17 descartável, 6 migrações antigas + 06 preservaram saldo 1000 e valor 52, sem preencher câmbio ou liquidação. RLS verificada em 16 tabelas. Tipos globais aguardam consumidores das worktrees.
-- [x] A1/A2/A11 • Início, Fluxo e tetos consultam liquidação e competência. Extrato paginado, filtros por URL e exportação da consulta completa. Validação visual e integração dos adaptadores pendentes.
-- [x] Fechamento • Fluxo de caixa por conta com ajustes justificados, competência pessoal e versões imutáveis. PostgreSQL confirmou dois meses, repetição simultânea sem nova versão e correção tardia bloqueando o saldo divergente. Snapshot concorrente preservou uma linha e falta de câmbio bloqueou nova gravação.
-- [x] Calendário, decomposição e importação • Testes de virada do mês, fatura paga, resíduo e CSV/OFX. Reenvio concorrente do CSV no PostgreSQL criou dois eventos distintos uma única vez e reteve o evento ambíguo. Instalação limpa das sete migrações sem diferença no Prisma.
-- [x] A15 • Modelo vazio em `env.example` para preservar o .env.example local preenchido. Demonstração restrita a banco local separado, CI sem segredos. PostgreSQL também passou nos testes F04–F06/F10 e de alocação e aporte concorrentes das worktrees.
+
+- [x] Base 0.13.1 em `7cd06e0`. O fetch final confirmou `origin/main` nesse commit. Integração em `vault-improvements`, com revisão independente e correções em `bda388c`, `9381538`, `9285624` e `9b7a1bb`.
+- [x] P0 • Contenção, núcleo financeiro, conciliação, sincronização e autorização por finalidade.
+- [x] P1 • Fechamento por conta, histórico, explicações, edição de tetos, aportes, privacidade, acesso, desempenho e entrega local.
+- [x] P2 • Calendário, variação patrimonial, conferência CSV/OFX, comparação de prioridades e análises. Mantida a visualização antiga sem consumidor até comprovação de paridade.
+- [ ] Homologação externa de acesso e recuperação. Preservar a main e manter a exigência de MFA desligada até validar os critérios da seção 17 em instância isolada.
+
+As correções abaixo foram verificadas no código e em ambiente sintético. Os testes com os serviços reais são separados.
+
+| Achado | Estado | Mudança e evidência |
+|---|---|---|
+| B1 | Corrigido | `fix/financial-integrity` · `ea8af9b`, `0a24df7`. F01–03, F07. US$ 100 a 5 geram R$ 500 e 125% do teto. Liquidação de R$ 52 independe da cotação seguinte. |
+| B2 | Corrigido | `fix/sync-reliability` · `4136082`, `a77c4dd`, `9381538`. F04–06. Eventos iguais com identidades distintas, reenvio concorrente, transferência, revisão do par tardio, ajustes manuais e reversão de regras. |
+| B3 | Corrigido | `c4b0c3d`, `9381538`. F08 e F10. Inventário incompleto preserva posição, venda confirmada preserva vínculos. Concorrência e falha de uma fonte não sobrescrevem o snapshot válido. |
+| B4 | Corrigido | `feat/privacy-security` · `084986f`. Política de IA por finalidade e destino, adesão desligada, referências temporárias, projeções e provedor de teste em verify-phase5. |
+| B5 | Corrigido | `ea8af9b`, `c13b231`, `cea9ca1`. 91 registros com lacunas, histórico insuficiente com R$ 0 e R$ 1, passivos, custo desconhecido e risco sem base. F07 e F09. |
+| A1 | Corrigido | Competência UTC unificada por lançamento, inclusive dia 25 e virada do ano. F03 e Extrato por competência. |
+| A2 | Corrigido | Saldos observados separados dos lançamentos. Conta sem observação do Atalhos fica indisponível. `feat/monthly-closing` · `f2bc298`. Duas competências conciliadas. |
+| A3 | Corrigido | `refactor/analytics` · `4165cf0`. Meta vencida, simulação com orçamento único, disputa de 70% e 45% e aportes concorrentes com reenvio. Soma final R$ 2,58. |
+| A4 | Corrigido | Conteúdo financeiro ocultado no modo discreto, preferência do servidor, recarga e troca de rota no Chrome. |
+| A5 | Bloqueado | `e991ed6`. Erro uniforme, ID configurável, verificação AAL2 e TOTP, política de sessão testada. Faltam ensaio de perda do fator, cadastro desativado, acesso direto às ações e permissões pela API de um Supabase isolado. Ver [procedimento](docs/seguranca-autenticacao.md). |
+| A6 | Corrigido | Mesmo simulador de renda fixa em oito prazos de 180 a 1.095 dias, diferença de líquido inferior a um centavo. |
+| A7 | Corrigido | Cobertura separada da qualidade. Duas séries opostas de pesos iguais produziram volatilidade zero e Sharpe indisponível. |
+| A8 | Corrigido | Histórico isolado por consulta. Teste com BTC atrasado após troca para ETH e estados de preço indisponível. |
+| A9 | Corrigido | CFO do mês anterior e recorrências conferem a versão da base. Reexecução independe do dia 1. Fechamento corrigido gerou v2 com divergência e preservou a v1. |
+| A10 | Corrigido | Prévia por intervalo de até 2 mil, sem inferência quadrática de transferências. Medições separadas abaixo. |
+| A11 | Corrigido | Extrato em páginas de 15 no banco, exportação de todos os filtrados, consultas limitadas por janela e campos, contagem e categorias na origem, carteira por aba. Renda fixa não solicita radares ou BTC. Parte das somas por competência permanece no servidor TypeScript para usar o mesmo contrato. |
+| A12 | Corrigido | Histórico limitado no cliente e servidor. Contexto extenso passou no schema após redução. Reinício e retenção da pergunta em erro. |
+| A13 | Corrigido | Schema dos alvos aceitou conjunto completo e rejeitou ausência, classe repetida, 99,99% e mais de duas casas decimais. |
+| A14 | Corrigido | Conversão pura fora do classificador. CSV sintético reaberto pelo LibreOffice Calc com seis linhas e nenhuma célula de fórmula. |
+| A15 | Corrigido | `chore/quality` · `bdca0ed`, `9285624`. Template vazio `env.example` preserva o arquivo local preexistente. Demonstração separada e CI sem segredos. Instalação limpa e build sem credenciais. |
+
+### Evidência de integração
+
+- [x] `feat/financial-planning` · `1f72b25`. Calendário de 30 dias com fatura estimada e simulação local. Variação de R$ 252 fechou com resíduo de R$ 2. Leitura CSV/OFX e reenvio concorrente de CSV preservaram identidades e ambiguidades.
+- [x] PostgreSQL 17 descartável. Antes, seis migrações e registros fictícios com saldo de 1.000 e operação de 52. Após a sétima, valores preservados, origem LEGACY e câmbio e liquidação desconhecidos mantidos nulos. Instalação vazia sem divergência no Prisma. RLS em 16 tabelas e ausência de leitura pública direta. Cópia restaurada em outra instância com mesma assinatura de 3 contas, 26 lançamentos, 1 vínculo, 3 versões mensais, 1 ativo e 1 snapshot.
+- [x] `npm ci`, `npx tsc --noEmit`, `npm run lint`, seis suítes de `npm run test:offline`, scripts PostgreSQL, build de produção sem credenciais, revisão do diff e verificação de arquivos sensíveis. Next lint e a configuração Prisma no package.json têm avisos de descontinuação.
+- [x] Chrome com autenticação simulada, sem dados externos. 11 telas nos temas claro e escuro em 320×640, 390×844 e 1280×800. Revalidados seletor de moeda, Enter, Escape, retorno do foco, paginação e modo discreto. Sem sessão, página redirecionada ao login e chat recusado com 401.
+- [x] Para 2, 4 e 8 mil itens, medianas de nove passagens da classificação em memória de 0,88 / 1,53 / 3,07 ms. Leituras PostgreSQL via Prisma por janelas de 2 mil, primeira passagem de 27,93 / 46,55 / 88,32 ms e medianas das nove seguintes de 22,78 / 44,58 / 87,43 ms. São ensaios locais separados, sem simular cache frio de terceiros.
+- [ ] Não executados em serviços externos os fluxos reais do Supabase, Pluggy, Binance, IA, cotações e GitHub Actions. Falta medir latência real com e sem cache das fontes externas. Não houve push, deploy, migração real ou alteração de configuração externa.
