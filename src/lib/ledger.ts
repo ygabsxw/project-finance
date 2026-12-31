@@ -31,7 +31,14 @@ export async function ledger(from: Date, until: Date, personal = true) {
       ...(personal ? { account: { ownership: "PERSONAL" } } : {}),
       date: { gte: monthStart(from, -1), lt: until },
     },
-    include: { account: true },
+    select: {
+      id: true, date: true, type: true, category: true, description: true, rawDescription: true,
+      explanation: true, isRecurring: true, recurrenceType: true, isInternalTransfer: true,
+      amount: true, settledAmount: true, accountCurrency: true, originalCurrency: true,
+      fxRate: true, fxSource: true, fxDate: true, source: true, externalId: true, reconciliation: true,
+      accountId: true,
+      account: { select: { name: true, institution: true, type: true, ownership: true, currency: true } },
+    },
     orderBy: [{ date: "desc" }, { id: "asc" }],
   });
   const possibleDuplicates = transactions.some((tx) => ["SHORTCUT", "OFX", "CSV"].includes(tx.source))

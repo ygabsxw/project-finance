@@ -1160,7 +1160,14 @@ export function TransactionsView({
                     <TableRow
                       key={row.id}
                       tabIndex={0}
-                      onKeyDown={e=>{if(e.currentTarget===e.target && e.key==="Enter")openDetailDrawer(row.original);}}
+                      onKeyDown={(event) => {
+                        if (event.currentTarget !== event.target || editingId === row.original.id) return;
+                        if (event.key === "Enter" || event.key === " ") {
+                          // Avoid activating the close button as focus enters the drawer.
+                          event.preventDefault();
+                          openDetailDrawer(row.original);
+                        }
+                      }}
                       onClick={(e) => {
                         const target = e.target as HTMLElement;
                         if (

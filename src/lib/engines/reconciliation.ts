@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { AccountOwnership, AccountType, Prisma, TransactionType } from "@prisma/client";
 import { normalizeText } from "@/lib/engines/classifier";
 import { prisma } from "@/lib/prisma";
@@ -110,7 +111,7 @@ function newlyObservedBankMatch(entry: ReconciliationEntry, bank: Reconciliation
 
 // New strong candidates stay visible in the statement. Do not finalize their
 // second effect on a period until the owner confirms or dismisses the pair.
-export async function reopenedIds(db: Pick<Prisma.TransactionClient,"$queryRaw"> = prisma) {
+async function queryReopenedIds(db: Pick<Prisma.TransactionClient, "$queryRaw">) {
   const reviewIds = await db.$queryRaw<Array<{ id: string }>>`
     SELECT entry.id
     FROM "Transaction" entry
@@ -141,6 +142,12 @@ export async function reopenedIds(db: Pick<Prisma.TransactionClient,"$queryRaw">
     ORDER BY entry."updatedAt" DESC, entry.id
   `;
   return new Set(reviewIds.map(row=>row.id));
+}
+
+// Reuse the review list during one server render. Transactional reads always bypass it.
+const requestReopenedIds = cache(() => queryReopenedIds(prisma));
+export function reopenedIds(db?: Pick<Prisma.TransactionClient, "$queryRaw">) {
+  return db ? queryReopenedIds(db) : requestReopenedIds();
 }
 
 export async function reopenedImportReviews() {

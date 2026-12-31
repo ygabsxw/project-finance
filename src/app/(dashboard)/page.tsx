@@ -60,6 +60,7 @@ export default async function DashboardHomePage() {
     prisma.netWorthSnapshot.findMany({
       where: { quality: "NET", date: { lte: now } },
       orderBy: { date: "desc" },
+      select: {date:true,totalBrl:true,totalUsd:true},
       take: 90,
     }),
     prisma.monthlyInsight.findFirst({ orderBy: { monthKey: "desc" } }),

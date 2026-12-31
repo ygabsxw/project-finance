@@ -141,13 +141,16 @@ export function QuickTransactionDialog({
             <div className="min-w-0 space-y-1">
               <label htmlFor="quick-account" className="text-xs font-medium">Conta / Cartão</label>
               <Select value={accountId} onValueChange={v=>{setAccountId(v);setFx("");}}>
-                <SelectTrigger id="quick-account" className="w-full min-w-0">
+                <SelectTrigger
+                  id="quick-account"
+                  className="w-full min-w-0 text-left data-[size=default]:h-auto [&>span]:line-clamp-none [&>span]:whitespace-normal [&>span]:break-words"
+                >
                   <SelectValue placeholder="Selecione a conta" />
                 </SelectTrigger>
-                <SelectContent>
+                <SelectContent position="popper" className="max-w-[calc(100vw-2rem)]">
                   {accounts.map((acc) => (
                     <SelectItem key={acc.id} value={acc.id}>
-                      {acc.institution} • {acc.name} ({acc.currency})
+                      {acc.currency} · {acc.name} · {acc.institution}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -157,7 +160,9 @@ export function QuickTransactionDialog({
 
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-1">
-              <label htmlFor="quick-amount" className="text-xs font-medium">Valor</label>
+              <label htmlFor="quick-amount" className="text-xs font-medium">
+                Valor em {accounts.find((account) => account.id === accountId)?.currency ?? "moeda da conta"}
+              </label>
               <Input id="quick-amount"
                 type="number"
                 step="0.01"
