@@ -21,7 +21,7 @@ export async function loadGoalsOverview(indicators: AllMarketIndicators | null, 
     }),
     prisma.account.findMany({
       where: { type: { in: [AccountType.CHECKING, AccountType.CREDIT_CARD] }, ownership: AccountOwnership.PERSONAL },
-      select: { balance: true, currency: true, type: true },
+      select: { balance: true, currency: true, type: true, externalId:true, balanceObservedAt:true },
     }),
     personalLedger(start, end),
     currentRate(),

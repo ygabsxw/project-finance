@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { Prisma } from "@prisma/client";
 import { bookedBrl, competence, internalCategories, money, monthKey, monthStart, settlement } from "./money";
+import { reopenedIds } from "./engines/reconciliation";
 import { prisma } from "./prisma";
 
 export const monthSchema = z.string().regex(/^(19|20)\d\d-(0[1-9]|1[0-2])$/);
@@ -12,12 +13,13 @@ const entry = z.object({
 }).refine(row=>!row.adjustment || row.reason.length>=3,"Explique o ajuste.");
 export const closeSchema = z.object({month:monthSchema, entries:z.array(entry).max(500)});
 type CloseInput = z.infer<typeof closeSchema>;
-type Client = Pick<Prisma.TransactionClient,"account"|"transaction"|"monthlyClose">;
+type Client = Pick<Prisma.TransactionClient,"$queryRaw"|"account"|"transaction"|"monthlyClose">;
 const fingerprint = (value:unknown)=>createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 export async function closingReport(db:Client, {month,entries}:CloseInput) {
   const from = new Date(month+"-01T00:00:00Z");
   const until = monthStart(from,1);
+  const possibleDuplicates=await reopenedIds(db);
   const accounts = await db.account.findMany({
     orderBy:{id:"asc"},
     include:{transactions:{where:{date:{gte:monthStart(from,-1),lt:until},
@@ -36,7 +38,7 @@ export async function closingReport(db:Client, {month,entries}:CloseInput) {
       const value = bookedBrl(tx);
       const internal = tx.isInternalTransfer || internalCategories.includes(tx.category);
       const period = monthKey(competence(tx.date,tx.type,tx.category,account.ownership));
-      const confirmed = tx.reconciliation==="CONFIRMED";
+      const confirmed = tx.reconciliation==="CONFIRMED" && !possibleDuplicates.has(tx.id);
       if (tx.date < from && period!==month) continue;
       evidence.push(fingerprint(event));
       if (period===month && !internal && account.ownership==="PERSONAL") {

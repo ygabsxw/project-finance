@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { verifyGoalsPostgres } from "./verify-goals-postgres";
 import { prisma } from "../src/lib/prisma";
 import { saveClose } from "../src/lib/closing";
 import { personalLedger } from "../src/lib/ledger";
@@ -7,10 +8,12 @@ import { upsertDailyNetWorthSnapshot } from "../src/lib/engines/snapshot";
 
 async function main() {
   const url = new URL(process.env.DATABASE_URL ?? "");
+  assert.match(url.pathname,/^\/vault_test(?:_[a-z0-9_]+)?$/);
   assert.equal(url.username,"vault_test");
   assert.equal(url.hostname,"localhost");
   assert.equal(url.searchParams.get("host"),"/private/tmp/vault-pg");
   assert.equal(url.port,"55482");
+  assert.equal(await prisma.account.count(),0);
   const id = "synthetic-usd";
   const date = new Date("2025-01-11T12:00Z");
   await prisma.account.create({data:{id,name:"Teste",institution:"Simulada",type:"CHECKING",currency:"USD",balance:200}});
@@ -38,6 +41,11 @@ async function main() {
   assert.equal(new Set(snaps.map(s=>s.id)).size,1);
   await assert.rejects(upsertDailyNetWorthSnapshot({date:new Date("2025-02-03")}));
   assert.equal(await prisma.netWorthSnapshot.count({where:{date:new Date("2025-02-03")}}),0);
-  console.log("PostgreSQL: F01, duas competências, versão tardia, reenvio concorrente e snapshot parcial");
+  await prisma.syncRun.create({data:{state:"PARTIAL",stages:{pluggy:{state:"PARTIAL"}}}});
+  await prisma.account.update({where:{id},data:{balance:42}});
+  await assert.rejects(upsertDailyNetWorthSnapshot({date,usdBrlRate:5}), /Fontes incompletas/);
+  assert.equal((await prisma.netWorthSnapshot.findUniqueOrThrow({where:{id:snaps[0].id}})).totalBrl.toNumber(),1000);
+  await verifyGoalsPostgres(prisma);
+  console.log("PostgreSQL: metas concorrentes, F01, duas competências, versão tardia, reenvio concorrente e snapshot parcial");
 }
 main().finally(()=>prisma.$disconnect());

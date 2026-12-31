@@ -1,4 +1,5 @@
 "use server";
+import {reopenedIds} from "@/lib/engines/reconciliation";
 import {z} from "zod";
 import {revalidatePath} from "next/cache";
 import {requireAuthorizedUser} from "@/lib/auth-guard";
@@ -8,7 +9,8 @@ import {statementQuery, statementRow, statementSchema} from "@/lib/statement";
 export async function exportStatement(input:unknown) {
   await requireAuthorizedUser();
   const query = await statementQuery(statementSchema.parse(input));
-  return (await prisma.transaction.findMany(query)).map(statementRow);
+  const [rows,pending]=await Promise.all([prisma.transaction.findMany(query),reopenedIds()]);
+  return rows.map(tx=>statementRow(tx,pending));
 }
 
 export async function completeSettlement(input:unknown) {

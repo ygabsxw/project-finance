@@ -208,7 +208,7 @@ export default async function ReviewPage({ searchParams }: {
       {reopened.length > 0 && (
         <section aria-labelledby="possibly-repeated" className="space-y-3">
           <h2 id="possibly-repeated" className="text-base font-semibold">Possíveis duplicidades após a confirmação</h2>
-          <p className="text-sm text-muted-foreground">O banco informou estes registros depois da revisão anterior. Os dois lançamentos continuam nos totais até você confirmar a correspondência.</p>
+          <p className="text-sm text-muted-foreground">O banco informou estes registros depois da revisão anterior. Ambos permanecem no extrato. Até sua decisão, apenas o registro bancário entra nos totais do fluxo.</p>
           {reopened.map(({ entry, matches }) => (
             <article key={entry.id} className="space-y-3 rounded-xl border bg-card p-4">
               <EntryDetail entry={entry} />

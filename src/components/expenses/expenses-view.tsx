@@ -916,7 +916,7 @@ export function ExpensesView({
         </div>
       </div>
 
-      {pending > 0 && <p role="status" className="text-sm">Visão parcial. {pending} lançamentos na janela consultada aguardam confirmação ou conversão.</p>}
+      {pending > 0 && <p role="status" className="text-sm">Visão parcial. Há {pending} {pending === 1 ? "lançamento pendente" : "lançamentos pendentes"} de confirmação ou conversão na janela consultada.</p>}
       {/* 4 Unified KPIs (2x2 on mobile, 4 cols on xl) */}
       <section className="grid min-[360px]:grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
         <Card>
@@ -979,7 +979,7 @@ export function ExpensesView({
           </CardHeader>
           <CardContent className="px-3.5 sm:px-5">
             <div className="text-lg font-semibold tabular-nums sm:text-2xl">
-              {totalOpenInvoicesBrl === null ? "Sem câmbio" : formatMoney(totalOpenInvoicesBrl)}
+              {totalOpenInvoicesBrl === null ? "Indisponível" : formatMoney(totalOpenInvoicesBrl)}
             </div>
             <p className="mt-1 text-[11px] text-muted-foreground sm:text-xs">
               {enrichedCards.length} cartão(ões)
@@ -1610,7 +1610,7 @@ export function ExpensesView({
                       Fatura informada · compras no ciclo estimado {formatMoney(card.cycleSum)}
                     </div>
                     <div className="text-2xl font-bold">
-                      {card.openInvoiceBrl === null ? "Sem câmbio" : formatMoney(card.openInvoiceBrl)}
+                      {card.openInvoiceBrl === null ? "Indisponível" : formatMoney(card.openInvoiceBrl)}
                     </div>
                   </div>
 

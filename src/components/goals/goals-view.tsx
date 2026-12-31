@@ -65,7 +65,6 @@ import {
   type EvaluatedGoal,
   type GoalsOverviewResult,
 } from "@/lib/engines/goals";
-import { cn } from "@/lib/utils";
 
 export interface AvailableGoalAsset {
   id: string;

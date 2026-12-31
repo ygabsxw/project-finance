@@ -8,6 +8,8 @@ import {
   ArrowLeftRight,
   ArrowUpDown,
   CheckCircle2,
+  CalendarDays,
+  ClipboardCheck,
   Eye,
   EyeOff,
   LayoutDashboard,
@@ -80,6 +82,8 @@ const SIDEBAR_NAV_ITEMS = [
     shortLabel: "Conciliação",
     icon: ListChecks,
   },
+  { href:"/fechamento",label:"Fechamento",shortLabel:"Fechamento",icon:ClipboardCheck },
+  { href:"/planejamento",label:"Calendário",shortLabel:"Calendário",icon:CalendarDays },
   {
     href: "/seguranca",
     label: "Segurança e IA",
@@ -131,7 +135,7 @@ export function DashboardShell({
     startSyncTransition(async () => {
       try {
         const result = await triggerManualSyncAction();
-        const state = "state" in result ? result.state : undefined;
+        const state = result.state;
         const warnings = result.warnings ?? [];
         const text =
           state === "BUSY" ? "Sincronização em andamento" :
@@ -165,7 +169,7 @@ export function DashboardShell({
     ) ?? SIDEBAR_NAV_ITEMS[0];
 
   const sidebarContent = (
-    <div className="flex h-full flex-col justify-between p-4">
+    <div className="flex h-full flex-col justify-between overflow-y-auto p-4">
       <div className="space-y-7">
         <div className="flex items-center justify-between px-1.5">
           <Link
@@ -477,8 +481,8 @@ export function DashboardShell({
         <main className="mx-auto w-full max-w-7xl overflow-x-clip px-3.5 py-4 pb-[calc(6.75rem+env(safe-area-inset-bottom))] sm:px-6 sm:py-6 lg:pb-8">
           {/* Mobile Subtle Sync Strip on Home */}
           {pathname === "/" && !privacyMode ? (
-            <div className="mb-3 flex items-center justify-between gap-2 rounded-lg border bg-card px-3 py-2 text-[11px] text-muted-foreground lg:hidden">
-              <span className="truncate tabular-nums">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card px-3 py-2 text-[11px] text-muted-foreground lg:hidden">
+              <span className="text-balance tabular-nums">
                 Última conta <strong className="text-foreground">{formattedLastSync}</strong>
               </span>
               <div className="flex shrink-0 items-center gap-3">

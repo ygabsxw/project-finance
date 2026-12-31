@@ -186,7 +186,7 @@ export function QuickTransactionDialog({
             <Input id="quick-description"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="Ex.: Uber, Supermercado, Salário..."
+              placeholder="Ex. Mercado"
               required
             />
           </div>
@@ -196,7 +196,7 @@ export function QuickTransactionDialog({
             <Input id="quick-category"
               value={category}
               onChange={(e) => setCategory(e.target.value)}
-              placeholder="Deixe em branco para classificar automaticamente"
+              placeholder="Automática se vazio"
             />
           </div>
 

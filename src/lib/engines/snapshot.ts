@@ -1,8 +1,16 @@
 import type { AccountOwnership, AccountType, AssetClass } from "@prisma/client";
 import { z } from "zod";
 import { rateReference } from "@/lib/ledger";
-import { decimal, inBrl, money, toNumber, type NumericLike } from "@/lib/money";
+import { hasKnownBalance, decimal, inBrl, money, toNumber, type NumericLike } from "@/lib/money";
 import { prisma } from "@/lib/prisma";
+
+const usableSource = z.object({state:z.enum(["SUCCESS","DISABLED"])});
+const snapshotSources = z.object({
+  pluggy:usableSource, binance:usableSource, cryptoQuotes:usableSource, market:usableSource,
+});
+export function allowsDailySnapshot(stages:unknown) {
+  return snapshotSources.safeParse(stages).success;
+}
 
 const optionsSchema = z.object({
   date: z.date().optional(),
@@ -15,6 +23,8 @@ export interface SnapshotAccountInput {
   balance: NumericLike;
   currency: string;
   ownership?: AccountOwnership;
+  externalId?: string | null;
+  balanceObservedAt?: Date | null;
 }
 
 export interface SnapshotAssetInput {
@@ -43,6 +53,7 @@ export function computeNetWorthBreakdown(
   for (const account of accounts) {
     if (account.ownership && account.ownership !== "PERSONAL") continue;
     if (account.type !== "CHECKING" && account.type !== "CREDIT_CARD") continue;
+    if (!hasKnownBalance(account)) {complete=false;continue;}
     const value = inBrl(account.balance, account.currency, usdBrlRate);
     if (value === null) { complete = false; continue; }
     if (account.type === "CHECKING") {
@@ -81,10 +92,13 @@ export async function upsertDailyNetWorthSnapshot(options?: z.input<typeof optio
   const valid = ref && ref.date <= date && +date - +ref.date < 4 * 86400000 ? ref : null;
   return prisma.$transaction(async db => {
     await db.$executeRaw`SELECT pg_advisory_xact_lock(9823401)`;
+    // Manual edits must not promote a partial inventory to a full daily snapshot.
+    const latest = await db.syncRun.findFirst({orderBy:{startedAt:"desc"},select:{stages:true}});
+    if (latest && !allowsDailySnapshot(latest.stages)) throw new Error("Fontes incompletas. Sincronize novamente.");
     const accounts = await db.account.findMany({where:{ownership:"PERSONAL"}});
     const assets = await db.asset.findMany({where:{closedAt:null,quantity:{gt:0}}});
     const {complete, checkingBrl, ...totals} = computeNetWorthBreakdown(accounts, assets, valid?.rate ?? null);
-    if (!complete) throw new Error("Snapshot pendente por falta de cotação ou câmbio.");
+    if (!complete) throw new Error("Snapshot pendente por falta de saldo, cotação ou câmbio.");
     const positions = assets.map(a => ({ id:a.id, quantity:a.quantity.toString(), price:a.currentPrice.toString(), currency:a.currency }));
     const data = {...totals, positions: {checkingBrl, assets: positions}, quality:"NET", fxDate:valid?.date ?? null};
     return db.netWorthSnapshot.upsert({where:{date:day},create:{date:day,...data},update:data});

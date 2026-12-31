@@ -17,6 +17,11 @@ export function inBrl(amount: NumericLike, currency: string, rate?: NumericLike 
   return money(decimal(amount).mul(rate.toString()));
 }
 
+// A new shortcut or wallet can exist before its first balance observation.
+export function hasKnownBalance(account: {externalId?: string | null; balanceObservedAt?: Date | null}) {
+  return !!account.balanceObservedAt || !(account.externalId?.startsWith("shortcut-acc-") || account.externalId==="binance-wallet-main");
+}
+
 export const monthKey = (d: Date) => d.toISOString().slice(0, 7);
 export function monthStart(d: Date, offset = 0) {
   return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + offset, 1));

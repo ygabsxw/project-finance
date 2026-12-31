@@ -7,6 +7,9 @@ import { confirmOwnTransfer, confirmShortcutMatch, reopenedImportReviews } from 
 import { applyRuleBatch, rulePreviewFingerprint, undoRuleBatch } from "../src/lib/engines/rule-batches";
 import { upsertDailyNetWorthSnapshot } from "../src/lib/engines/snapshot";
 import { acquireSyncLease, releaseSyncLease, runFullSync } from "../src/lib/engines/sync-orchestrator";
+import {statementQuery, statementRow, statementSchema} from "../src/lib/statement";
+import {reopenedIds} from "../src/lib/engines/reconciliation";
+import { personalLedger } from "../src/lib/ledger";
 import { prisma } from "../src/lib/prisma";
 import { persistPluggyInventory, persistPluggyTransactions } from "../src/lib/integrations/pluggy";
 import { closeMissingBinancePositions, readBinanceInventory } from "../src/lib/integrations/crypto";
@@ -99,7 +102,17 @@ async function main() {
   const reopened = await reopenedImportReviews();
   assert.ok(reopened.some(({ entry, matches }) => entry.id === confirmedImport.id && matches.some(({ candidate }) => candidate.id === bankAfterReview.id)));
   assert.equal((await prisma.transaction.findUniqueOrThrow({ where: { id: confirmedImport.id } })).reconciliation, "CONFIRMED");
+  const stmt = await prisma.transaction.findMany(await statementQuery(statementSchema.parse({personal:"1"})));
+  assert(!stmt.some(t=>t.id===confirmedImport.id));
+  const raw = await prisma.transaction.findUniqueOrThrow({where:{id:confirmedImport.id},include:{account:true}});
+  assert.equal(statementRow(raw,await reopenedIds()).pending,true);
+  const provisionalFlow = await personalLedger(new Date("2026-12-01"),new Date("2027-01-01"));
+  assert(!provisionalFlow.rows.some(tx=>tx.id===confirmedImport.id));
+  assert(provisionalFlow.rows.some(tx=>tx.id===bankAfterReview.id));
   await confirmShortcutMatch(confirmedImport.id, bankAfterReview.id);
+  const resolvedFlow = await personalLedger(new Date("2026-12-01"),new Date("2027-01-01"));
+  assert.equal(provisionalFlow.rows.length,resolvedFlow.rows.length);
+  assert.equal(provisionalFlow.pending,resolvedFlow.pending+1);
   assert.equal((await prisma.transaction.findUniqueOrThrow({ where: { id: confirmedImport.id } })).reconciliation, "MATCHED");
 
   const manuallySettled = await prisma.transaction.create({ data: {

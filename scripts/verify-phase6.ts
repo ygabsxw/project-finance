@@ -141,6 +141,8 @@ function runQuantMathChecks() {
   assert.equal(usdc.bandAction, "REDUCE_TO_USDC");
 
   // Test Advisor macro + crypto cycle signals
+  const history = [0,1,2].map(month=>({date:new Date(Date.UTC(2026,month,12)),amount:100,
+    type:TransactionType.EXPENSE,category:"Geral",isInternalTransfer:false}));
   const advisorDiscount = generateRecommendations({
     accounts: [
       {
@@ -155,7 +157,8 @@ function runQuantMathChecks() {
     assets: [],
     allocationTargets: [],
     budgetLimits: [],
-    transactions: [],
+    transactions: history,
+    referenceDate:new Date("2026-04-08"),
     usdBrlRate: 5.7,
     indicators: mockIndicators,
   });
@@ -174,7 +177,8 @@ function runQuantMathChecks() {
     assets: [],
     allocationTargets: [],
     budgetLimits: [],
-    transactions: [],
+    transactions: history,
+    referenceDate:new Date("2026-04-08"),
     usdBrlRate: 5.7,
     indicators: {
       ...mockIndicators,

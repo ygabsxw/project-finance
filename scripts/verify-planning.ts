@@ -19,6 +19,8 @@ const account={id:"cash",type:"CHECKING",balance:1000,ownership:"PERSONAL",curre
 const card={...account,id:"card",type:"CREDIT_CARD" as const,dueDay:3,balance:100 as unknown as Account["balance"]};
 const forecast=calendar(new Date("2026-12-28"),[account,card,{...account,id:"vr",ownership:"BENEFIT"}],[],[],null);
 assert.equal(project(forecast.cash,forecast.events).minimum,900);
+assert.equal(forecast.events[0].kind,"Estimado");
+assert.equal(calendar(new Date("2026-12-28"),[{...account,externalId:"shortcut-acc-synthetic"}],[],[],null).cashKnown,false);
 assert.equal(forecast.events[0].date,"2027-01-03");
 assert.equal(calendar(new Date("2026-12-28"),[account,{...card,balance:0 as unknown as Account["balance"]}],[],[],null).events.length,0);
 const snap=(totalBrl:number,usdBrlRate:number,price:number)=>({totalBrl,usdBrlRate,positions:{assets:[{id:"x",currency:"USD",quantity:1,price}]}} as unknown as NetWorthSnapshot);

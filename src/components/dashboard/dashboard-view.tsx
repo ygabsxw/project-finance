@@ -100,10 +100,10 @@ export interface DashboardAccountItem {
   name: string;
   institution: string;
   type: AccountType;
-  balance: number;
+  balance: number | null;
   currency: "BRL" | "USD";
   observedAt: string | null;
-  sourceLabel: "Open Finance" | "Binance" | "Manual";
+  sourceLabel: "Open Finance" | "Binance" | "Atalhos" | "Manual";
 }
 
 export interface DashboardGoalPreview {
@@ -132,8 +132,8 @@ export interface DashboardViewProps {
     totalNetWorthBrl: number;
     checkingBalanceBrl: number;
     investedTotalBrl: number;
-    monthlyIncomeBrl: number;
-    monthlyExpenseBrl: number;
+    monthlyIncomeBrl: number | null;
+    monthlyExpenseBrl: number | null;
     savingsRatePct: number | null;
   };
   accounts: DashboardAccountItem[];
@@ -389,7 +389,7 @@ export function DashboardView({
             </CardHeader>
             <CardContent className="px-3.5 sm:px-5">
               <div className="text-lg font-semibold tabular-nums text-emerald-500 sm:text-2xl">
-                {formatMoney(kpis.monthlyIncomeBrl)}
+                {kpis.monthlyIncomeBrl===null?"Sem registros":formatMoney(kpis.monthlyIncomeBrl)}
               </div>
               <p className="mt-1 text-[11px] text-muted-foreground">
                 Explicar este total →
@@ -406,7 +406,7 @@ export function DashboardView({
             </CardHeader>
             <CardContent className="px-3.5 sm:px-5">
               <div className="text-lg font-semibold tabular-nums text-rose-500 sm:text-2xl">
-                {formatMoney(kpis.monthlyExpenseBrl)}
+                {kpis.monthlyExpenseBrl===null?"Sem registros":formatMoney(kpis.monthlyExpenseBrl)}
               </div>
               <p className="mt-1 text-[11px] text-muted-foreground">
                 Explicar este total →
@@ -511,7 +511,7 @@ export function DashboardView({
               </div>
               <div className="flex flex-wrap items-baseline gap-3">
                 <h1 className="text-3xl font-semibold tracking-tight tabular-nums sm:text-4xl">
-                  {kpis.complete ? formatMoney(kpis.totalNetWorthBrl) : "Conversão pendente"}
+                  {kpis.complete ? formatMoney(kpis.totalNetWorthBrl) : "Dados incompletos"}
                 </h1>
                 {evolutionDelta ? (
                   <span
@@ -862,7 +862,7 @@ export function DashboardView({
 
                       <div className="flex shrink-0 items-center gap-1.5">
                         <span className="text-sm font-semibold">
-                          {formatMoney(acc.balance, acc.currency)}
+                          {acc.balance===null ? "Não informado" :formatMoney(acc.balance, acc.currency)}
                         </span>
                         {acc.sourceLabel === "Manual" ? (
                           <Button

@@ -1,3 +1,4 @@
+import {reopenedIds} from "./engines/reconciliation";
 import { RecurrenceType, type Prisma } from "@prisma/client";
 import { z } from "zod";
 import { bookedBrl, competence, monthKey, internalCategories, monthStart, settlement, toNumber } from "./money";
@@ -36,6 +37,7 @@ export async function statementQuery(filters: StatementFilters) {
     ).map(r=>r.id)};
   } else if(start) where.date = {gte:start,lt:monthStart(start,1)};
   else if(days) where.date = {gte:new Date(Date.now()-Number(days)*86400000),lte:new Date()};
+  if(personal && !start) where.id={notIn:[...await reopenedIds()]};
   if(q) {
     const contains = {contains:q.replace(/[\\%_]/g,"\\$&"),mode:"insensitive" as const};
     where.OR = [{description:contains},{rawDescription:contains},{category:contains},{explanation:contains},{account:{institution:contains}}];
@@ -45,7 +47,7 @@ export async function statementQuery(filters: StatementFilters) {
   return {where,orderBy:[order,{id:"asc" as const}],include:{account:true}};
 }
 
-export function statementRow(tx: Prisma.TransactionGetPayload<{include:{account:true}}>) {
+export function statementRow(tx: Prisma.TransactionGetPayload<{include:{account:true}}>, reopened?:ReadonlySet<string>) {
   return {
     id:tx.id,accountId:tx.accountId,accountName:tx.account.name,institution:tx.account.institution,
     accountType:tx.account.type,currency:tx.accountCurrency ?? tx.account.currency,dateIso:tx.date.toISOString(),
@@ -54,7 +56,7 @@ export function statementRow(tx: Prisma.TransactionGetPayload<{include:{account:
     amount:settlement(tx) ?? Math.abs(toNumber(tx.amount)),amountBrl:bookedBrl(tx),
     original:tx.originalAmount && tx.originalCurrency ? tx.originalAmount.toFixed(2)+" "+tx.originalCurrency : null,
     rate:tx.fxRate && tx.fxDate && tx.fxSource ? tx.fxRate.toString()+" · "+tx.fxDate.toISOString().slice(0,10)+" · "+tx.fxSource : null,
-    source:tx.source, pending:tx.reconciliation!=="CONFIRMED" || bookedBrl(tx)===null,
+    source:tx.source, pending:!!reopened?.has(tx.id) || tx.reconciliation!=="CONFIRMED" || bookedBrl(tx)===null,
     type:tx.type, category:tx.category, description:tx.description, rawDescription:tx.rawDescription,
     explanation:tx.explanation, isRecurring:tx.isRecurring, recurrenceType:tx.recurrenceType,
     isInternalTransfer:tx.isInternalTransfer,

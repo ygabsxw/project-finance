@@ -1,5 +1,7 @@
+import { cache } from "react";
 import type { Prisma } from "@prisma/client";
 import { bookedBrl, competence, internalCategories, monthKey, monthStart, toNumber } from "./money";
+import { reopenedIds } from "./engines/reconciliation";
 import { prisma } from "./prisma";
 
 export async function rateReference(at = new Date()) {
@@ -11,10 +13,10 @@ export async function rateReference(at = new Date()) {
   return snap?.usdBrlRate && snap.fxDate ? { rate: toNumber(snap.usdBrlRate), date: snap.fxDate } : null;
 }
 
-export async function currentRate() {
+export const currentRate = cache(async function currentRate() {
   const ref = await rateReference();
   return ref && Date.now() - ref.date.getTime() < 4 * 86400000 ? ref.rate : null;
-}
+});
 
 export const flowWhere = {
   isInternalTransfer: false, category: { notIn: internalCategories },
@@ -29,12 +31,13 @@ export async function ledger(from: Date, until: Date, personal = true) {
     },
     include: {account: true}, orderBy: [{date: "desc"}, {id:"asc"}],
   });
+  const possibleDuplicates = transactions.some(tx=>["SHORTCUT","OFX","CSV"].includes(tx.source)) ? await reopenedIds() : new Set<string>();
   let pending = 0;
   const rows = transactions.flatMap(tx => {
     const effectiveDate = competence(tx.date, tx.type, tx.category, tx.account.ownership);
     if (effectiveDate < from || effectiveDate >= until) return [];
     const amountBrl = bookedBrl(tx);
-    if (amountBrl === null || tx.reconciliation !== "CONFIRMED") {
+    if (amountBrl === null || tx.reconciliation !== "CONFIRMED" || possibleDuplicates.has(tx.id)) {
       pending++;
       return [];
     }

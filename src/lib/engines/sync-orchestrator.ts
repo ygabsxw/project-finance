@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { generateMonthlyCfoInsight, runSilentLeakAudit } from "@/lib/ai/insights";
 import { classifyUnknownTransactionsWithAi, type AiBatchClassifyResult } from "@/lib/engines/classifier";
-import { upsertDailyNetWorthSnapshot } from "@/lib/engines/snapshot";
+import { allowsDailySnapshot, upsertDailyNetWorthSnapshot } from "@/lib/engines/snapshot";
 import { syncBinanceAndCryptoPrices, type CryptoSyncSummary } from "@/lib/integrations/crypto";
 import { refreshMarketQuotes } from "@/lib/integrations/market-data";
 import { syncPluggy, type PluggyAccountAttempt, type PluggySyncSummary } from "@/lib/integrations/pluggy";
@@ -55,11 +55,7 @@ export async function releaseSyncLease(owner: string) {
   await prisma.syncLease.deleteMany({ where: { id: LEASE_ID, owner } });
 }
 
-export function allowsDailySnapshot(stages: Stages) {
-  return (["pluggy", "binance", "cryptoQuotes", "market"] as const).every((key) =>
-    stages[key]?.state === "SUCCESS" || stages[key]?.state === "DISABLED",
-  );
-}
+export { allowsDailySnapshot };
 
 function isDegraded(state: StageState) {
   return state === "PARTIAL" || state === "FAILED" || state === "STALE";

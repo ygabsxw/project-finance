@@ -26,7 +26,7 @@ import {
 import { completeSettlement, exportStatement } from "@/actions/statement";
 import type { StatementFilters, statementRow } from "@/lib/statement";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState, useTransition } from "react";
+import { useCallback, useRef, useEffect, useMemo, useState, useTransition } from "react";
 import {
   createManualTransactionAction,
   createRuleFromTransactionAction,
@@ -34,6 +34,7 @@ import {
   reconcileInvoicePaymentAction,
   updateTransactionInlineAction,
 } from "@/actions/transactions";
+import { DetailDrawer } from "@/components/ui/detail-drawer";
 import { useCurrency } from "@/components/providers/currency-provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -227,7 +228,9 @@ export function TransactionsView({
     showInternal,
   ]);
 
+  const detailFocus=useRef<HTMLElement|null>(null);
   function openDetailDrawer(tx: TransactionRow) {
+    detailFocus.current=document.activeElement as HTMLElement|null;
     setDetailTx(tx);
     setDetailEditing(false);
     setEditDescription(tx.description);
@@ -301,7 +304,7 @@ export function TransactionsView({
     setEditExplanation(tx.explanation);
   }
 
-  function saveInlineEdit(id: string) {
+  const saveInlineEdit = useCallback((id: string) => {
     startTransition(async () => {
       await updateTransactionInlineAction({
         id,
@@ -313,7 +316,7 @@ export function TransactionsView({
       setEditingId(null);
       router.refresh();
     });
-  }
+  },[editDescription,editCategory,editRecurrence,editExplanation,router]);
 
   function openSpecifyDialog(tx: TransactionRow) {
     setSpecifyTx(tx);
@@ -343,12 +346,12 @@ export function TransactionsView({
     });
   }
 
-  function handleDeleteTransaction(id: string) {
+  const handleDeleteTransaction = useCallback((id: string) => {
     startTransition(async () => {
       await deleteTransactionAction({ id });
       router.refresh();
     });
-  }
+  },[router]);
 
   function openRuleDialogFromTx(tx: TransactionRow) {
     const day = new Date(tx.dateIso).getUTCDate();
@@ -744,6 +747,7 @@ export function TransactionsView({
       },
     ],
     [
+      handleDeleteTransaction, saveInlineEdit, router,
       editingId,
       editDescription,
       editCategory,
@@ -914,7 +918,7 @@ export function TransactionsView({
               <Input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                aria-label="Buscar no extrato" maxLength={160} placeholder="Buscar no extrato"
+                aria-label="Buscar no extrato" maxLength={160} placeholder="Buscar"
                 className="pl-8"
               />
             </div>
@@ -1155,6 +1159,8 @@ export function TransactionsView({
                   table.getRowModel().rows.map((row) => (
                     <TableRow
                       key={row.id}
+                      tabIndex={0}
+                      onKeyDown={e=>{if(e.currentTarget===e.target && e.key==="Enter")openDetailDrawer(row.original);}}
                       onClick={(e) => {
                         const target = e.target as HTMLElement;
                         if (
@@ -1608,22 +1614,7 @@ export function TransactionsView({
 
       {/* Transaction Detail Drawer (Bottom Sheet on Mobile, Side Sheet on Desktop) */}
       {detailTx ? (
-        <div className="fixed inset-0 z-50">
-          <div
-            className="fixed inset-0 bg-black/60 backdrop-blur-[2px]"
-            onClick={() => {
-              setDetailTx(null);
-              setDetailEditing(false);
-            }}
-            aria-hidden="true"
-          />
-          <aside
-            role="dialog"
-            aria-label="Detalhes do lançamento"
-            className="fixed inset-x-0 bottom-0 z-50 flex max-h-[88dvh] flex-col overflow-hidden rounded-t-2xl border-t bg-card pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl lg:inset-y-0 lg:right-0 lg:left-auto lg:max-h-none lg:w-full lg:max-w-md lg:rounded-none lg:border-t-0 lg:border-l lg:pb-0"
-          >
-            <div className="mx-auto mt-2.5 h-1 w-10 rounded-full bg-muted-foreground/30 lg:hidden" />
-
+        <DetailDrawer title="Detalhes do lançamento" onClose={()=>{setDetailTx(null);setDetailEditing(false);}} restoreFocus={()=>detailFocus.current?.focus()}>
             <div className="flex items-start justify-between gap-3 border-b px-5 py-4">
               <div className="min-w-0 space-y-1">
                 <div className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
@@ -1855,8 +1846,7 @@ export function TransactionsView({
                 </>
               )}
             </div>
-          </aside>
-        </div>
+        </DetailDrawer>
       ) : null}
     </div>
   );

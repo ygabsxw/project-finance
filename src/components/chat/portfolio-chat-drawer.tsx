@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { Loader2, RotateCcw, Send, Sparkles, Wrench, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -49,14 +49,14 @@ export function PortfolioChatDrawer({
 }: PortfolioChatDrawerProps) {
   const [internalOpen, setInternalOpen] = useState(false);
   const open = controlledOpen ?? internalOpen;
-  const setOpen = (next: boolean | ((prev: boolean) => boolean)) => {
+  const setOpen = useCallback((next: boolean | ((prev: boolean) => boolean)) => {
     const resolved = typeof next === "function" ? next(open) : next;
     if (onOpenChange) {
       onOpenChange(resolved);
     } else {
       setInternalOpen(resolved);
     }
-  };
+  },[onOpenChange,open]);
   const [selectedProvider, setSelectedProvider] = useState<AiProviderId | null>(null);
   const provider = selectedProvider ?? providers[0];
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -92,7 +92,7 @@ export function PortfolioChatDrawer({
     }
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [open]);
+  }, [open,setOpen]);
 
   async function sendMessage(text: string) {
     const trimmed = text.trim();

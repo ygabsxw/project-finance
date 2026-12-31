@@ -8,7 +8,7 @@ import {
   fetchPortfolioNewsRadar,
 } from "@/lib/ai/insights";
 import { requireAuthorizedUser, UnauthorizedError } from "@/lib/auth-guard";
-import { inBrl, toNumber } from "@/lib/money";
+import { hasKnownBalance, inBrl, toNumber } from "@/lib/money";
 import { currentRate } from "@/lib/ledger";
 import { analyzePortfolioQuant } from "@/lib/engines/quant";
 import {
@@ -78,7 +78,7 @@ export default async function InvestmentsPage({
     }),
     prisma.account.findMany({
       where: { type: AccountType.CHECKING, ownership: AccountOwnership.PERSONAL },
-      select: { balance: true, currency: true },
+      select: { balance: true, currency: true, externalId:true,balanceObservedAt:true },
     }),
     prisma.allocationTarget.findMany(),
     currentRate(),
@@ -114,6 +114,7 @@ export default async function InvestmentsPage({
 
   let checkingCashBrl: number | null = 0;
   for (const account of checkingAccounts) {
+    if (!hasKnownBalance(account)) {checkingCashBrl=null;break;}
     const amount = Math.max(0, toNumber(account.balance));
     if (amount === 0) continue;
     const converted = inBrl(amount, account.currency, usdBrlRate);

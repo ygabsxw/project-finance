@@ -2,7 +2,7 @@ import { AccountType } from "@prisma/client";
 import { redirect } from "next/navigation";
 import { ExpensesView } from "@/components/expenses/expenses-view";
 import { requireAuthorizedUser, UnauthorizedError } from "@/lib/auth-guard";
-import { inBrl, monthStart, toNumber } from "@/lib/money";
+import { hasKnownBalance, inBrl, monthStart, toNumber } from "@/lib/money";
 import { ledger, currentRate } from "@/lib/ledger";
 import { prisma } from "@/lib/prisma";
 
@@ -32,7 +32,7 @@ export default async function ExpensesPage() {
       id: card.id,
       name: card.name,
       institution: card.institution,
-      balance: inBrl(card.balance,card.currency,usdBrlRate),
+      balance: hasKnownBalance(card) ? inBrl(card.balance,card.currency,usdBrlRate) : null,
       limitBrl:card.creditLimit && inBrl(card.creditLimit,card.currency,usdBrlRate),
       creditLimit:
         card.creditLimit !== null ? toNumber(card.creditLimit) : null,

@@ -22,7 +22,6 @@ const yahooFinance = new YahooFinance({
 });
 
 const SIX_HOURS_MS = 6 * 60 * 60 * 1000;
-const TWELVE_HOURS_MS = 12 * 60 * 60 * 1000;
 const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 const NEWS_TRADFI_CACHE_KEY = "NEWS:PORTFOLIO:TRADFI";

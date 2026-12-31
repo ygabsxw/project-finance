@@ -199,6 +199,7 @@ export function classifyTransaction(
   rules: ClassificationRuleInput[],
   _counterpartCandidates: ClassifierCounterpartCandidate[] = [],
 ): ClassificationResult {
+  void _counterpartCandidates; // Retained for caller compatibility. Amount and time do not prove a transfer.
   const internalMatch = detectInvoicePayment(input);
   if (internalMatch) {
     return internalMatch;

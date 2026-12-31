@@ -1,14 +1,13 @@
 import Link from "next/link";
 import { z } from "zod";
 import { formatDateBr } from "@/lib/format";
-import { prisma } from "@/lib/prisma";
+import type { SyncRun } from "@prisma/client";
 
-const status = { SUCCESS:"Concluída", PARTIAL:"Parcial", FAILED:"Falhou", DISABLED:"Desabilitada", RUNNING:"Em andamento" };
-const stages = z.record(z.object({state:z.enum(["SUCCESS","PARTIAL","FAILED","DISABLED"]),durationMs:z.number(),pages:z.number().optional(),missingPrices:z.number().optional()}));
-const labels:Record<string,string> = {pluggy:"Open Finance",binance:"Binance",market:"Mercado",cryptoQuotes:"Cripto",snapshot:"Patrimônio",ai:"IA"};
+const status = { SUCCESS:"Concluída", PARTIAL:"Parcial", FAILED:"Falhou", DISABLED:"Desabilitada", STALE:"Atrasada", RUNNING:"Em andamento" };
+const stages = z.record(z.object({state:z.enum(["SUCCESS","PARTIAL","FAILED","DISABLED","STALE"]),durationMs:z.number(),pages:z.number().optional(),missingPrices:z.number().optional()}));
+const labels:Record<string,string> = {pluggy:"Open Finance",binance:"Binance",market:"Mercado",cryptoQuotes:"Cripto",snapshot:"Patrimônio",reports:"Relatórios",ai:"IA"};
 
-export async function SourceSummary({pending, stale, reference}: {pending:number;stale:boolean;reference:{rate:number; date:Date}|null}) {
-  const run = await prisma.syncRun.findFirst({orderBy:{startedAt:"desc"}});
+export function SourceSummary({run,pending, stale, reference}: {run:SyncRun|null;pending:number;stale:boolean;reference:{rate:number; date:Date}|null}) {
   const parsed = stages.safeParse(run?.stages);
   const delayed = run && Date.now() - +run.startedAt > 12 * 3600000;
   return <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card p-4 text-sm">
@@ -22,7 +21,7 @@ export async function SourceSummary({pending, stale, reference}: {pending:number
       </div>
     </details>
     <div className="flex flex-wrap gap-4 text-sm text-gold">
-      <Link href="/revisao">{pending ? `${pending} pendências no fluxo` : "Revisão"}</Link>
+      <Link href="/revisao">{pending ? `${pending} ${pending===1?"pendência":"pendências"} no fluxo` : "Revisão"}</Link>
       <Link href="/fechamento">Fechar mês</Link>
       <Link href="/planejamento">Próximos 30 dias</Link>
     </div>

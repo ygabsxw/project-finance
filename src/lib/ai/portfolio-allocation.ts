@@ -1,6 +1,6 @@
 import { AccountType, AssetClass } from "@prisma/client";
 import { currentRate } from "@/lib/ledger";
-import { decimal, inBrl, toNumber } from "@/lib/money";
+import { decimal, hasKnownBalance, inBrl, toNumber } from "@/lib/money";
 import { prisma } from "@/lib/prisma";
 
 export async function loadCurrentAllocation() {
@@ -10,8 +10,8 @@ export async function loadCurrentAllocation() {
       select: { assetClass: true, quantity: true, currentPrice: true, currency: true },
     }),
     prisma.account.findMany({
-      where: { type: AccountType.CHECKING, ownership: "PERSONAL", balance: { gt: 0 } },
-      select: { balance: true, currency: true },
+      where: { type: AccountType.CHECKING, ownership: "PERSONAL" },
+      select: { balance: true, currency: true, externalId:true,balanceObservedAt:true },
     }),
     currentRate(),
   ]);
@@ -35,6 +35,8 @@ export async function loadCurrentAllocation() {
     );
   }
   for (const account of accounts) {
+    if (!hasKnownBalance(account)) return null;
+    if (account.balance.lte(0)) continue;
     collect(AssetClass.CASH, inBrl(account.balance, account.currency, rate));
   }
 

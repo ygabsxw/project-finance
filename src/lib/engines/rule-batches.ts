@@ -5,7 +5,7 @@ import { planRuleChanges, type ReprocessOptions } from "@/lib/engines/classifier
 import { prisma } from "@/lib/prisma";
 
 export function rulePreviewFingerprint(changes: Awaited<ReturnType<typeof planRuleChanges>>["changes"]) {
-  return createHash("sha256").update(JSON.stringify(changes.map(({ description: _description, ...facts }) => facts))).digest("hex");
+  return createHash("sha256").update(JSON.stringify(changes.map(({id,updatedAt,before,after}) => ({id,updatedAt,before,after})))).digest("hex");
 }
 
 const fieldsSchema = z.object({

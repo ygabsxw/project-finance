@@ -20,6 +20,9 @@ const accounts = [1000,-200,100,500].map((balance,i)=>({balance,currency:"BRL",t
 const result = computeNetWorthBreakdown(accounts,[],null);
 assert.deepEqual([result.grossBrl,result.liabilitiesBrl,result.totalBrl,result.totalUsd],[1000,300,700,null]);
 assert.equal(computeNetWorthBreakdown([{...accounts[0],currency:"USD"}],[],null).complete,false);
+const placeholder={...accounts[0],balance:0,externalId:"shortcut-acc-synthetic"};
+assert.equal(computeNetWorthBreakdown([placeholder],[],null).complete,false);
+assert.equal(computeNetWorthBreakdown([{...placeholder,balanceObservedAt:date}],[],null).complete,true);
 const history = Array.from({length:91},(_,i)=>({dateIso:new Date(+date - (90-i)*86400000).toISOString(),rate:i+1}));
 assert.equal(snapshotWindow(history,90,date).at(-1)?.rate,91);
 assert.equal(snapshotWindow(history.filter(r=>r.rate!==88),7,date).length,6);

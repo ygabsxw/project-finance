@@ -108,16 +108,17 @@ function newlyObservedBankMatch(entry: ReconciliationEntry, bank: Reconciliation
     matchConfidence(entry, bank) === "HIGH";
 }
 
-export async function reopenedImportReviews() {
-  // Search only bank events first seen after the previous decision, using explicit
-  // amount/currency and same account or account profile. The JS matcher below
-  // checks merchant confidence. Confirmed entries still contribute to the ledger.
-  const reviewIds = await prisma.$queryRaw<Array<{ id: string }>>`
+// New strong candidates stay visible in the statement. Do not finalize their
+// second effect on a period until the owner confirms or dismisses the pair.
+export async function reopenedIds(db: Pick<Prisma.TransactionClient,"$queryRaw"> = prisma) {
+  const reviewIds = await db.$queryRaw<Array<{ id: string }>>`
     SELECT entry.id
     FROM "Transaction" entry
     INNER JOIN "Account" account ON account.id = entry."accountId"
     WHERE entry.source IN (${Prisma.join(REVIEWABLE_IMPORT_SOURCES)})
       AND entry.reconciliation = 'CONFIRMED' AND entry."matchedAt" IS NULL
+      AND length(trim(entry.description)) >= 3
+      AND lower(trim(entry.description)) NOT IN ('compra nao especificada','compra não especificada','pix enviado','pix recebido','notificação','notificacao')
       AND EXISTS (
         SELECT 1
         FROM "Transaction" bank
@@ -138,10 +139,14 @@ export async function reopenedImportReviews() {
           AND lower(trim(bank.description)) = lower(trim(entry.description))
       )
     ORDER BY entry."updatedAt" DESC, entry.id
-    LIMIT 15
   `;
+  return new Set(reviewIds.map(row=>row.id));
+}
+
+export async function reopenedImportReviews() {
+  const ids = await reopenedIds();
   const entries = await prisma.transaction.findMany({
-    where: { id: { in: reviewIds.map(({ id }) => id) } },
+    where: { id: { in: [...ids] } }, take:15,
     include: reconciliationInclude,
     orderBy: [{ updatedAt: "desc" }, { id: "asc" }],
   });

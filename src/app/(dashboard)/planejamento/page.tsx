@@ -1,3 +1,4 @@
+import {reopenedIds} from "@/lib/engines/reconciliation";
 import { requireAuthorizedUser } from "@/lib/auth-guard";
 import { prisma } from "@/lib/prisma";
 import { currentRate } from "@/lib/ledger";
@@ -9,12 +10,12 @@ import { CashScenario } from "@/components/dashboard/cash-scenario";
 export default async function Planning(){
   await requireAuthorizedUser();
   const now=new Date();
-  const [accounts,txs,goals,rate,snaps]=await Promise.all([
+  const [accounts,txs,goals,rate,snaps,pending]=await Promise.all([
     prisma.account.findMany({where:{ownership:"PERSONAL"}}),
     prisma.transaction.findMany({where:{date:{gte:new Date(+now-62*86400000),lt:new Date(+now+31*86400000)},account:{ownership:"PERSONAL"}}}),
     prisma.financialGoal.findMany({where:{monthlyContributionPlan:{gt:0}}}),
     currentRate(),
-    prisma.netWorthSnapshot.findMany({where:{quality:"NET"},orderBy:{date:"desc"},take:31}),
+    prisma.netWorthSnapshot.findMany({where:{quality:"NET"},orderBy:{date:"desc"},take:31}),reopenedIds(),
   ]);
   const before=snaps.at(-1),after=snaps[0];
   const flows={deposits:0,withdrawals:0};
@@ -23,6 +24,7 @@ export default async function Planning(){
       reconciliation:"CONFIRMED",isInternalTransfer:false,account:{ownership:"PERSONAL",type:"CHECKING"},
       category:{in:["Aporte externo","Retirada externa"]}},include:{account:true}});
     for(const tx of movements) {
+      if(pending.has(tx.id))continue;
       const amount=bookedBrl(tx);
       if(amount===null) continue;
       if(tx.category==="Aporte externo" && tx.type==="INCOME") flows.deposits=money(flows.deposits+amount);
@@ -32,7 +34,7 @@ export default async function Planning(){
   const result=before && after && snaps.length>1 ? attribution(before,after,flows) : null;
   return <main className="mx-auto max-w-4xl space-y-5">
     <h1 className="text-2xl font-semibold">Caixa nos próximos 30 dias</h1>
-    <CashScenario {...calendar(now,accounts,txs,goals,rate)} today={now.toISOString().slice(0,10)}/>
+    <CashScenario {...calendar(now,accounts,txs,goals,rate,pending)} today={now.toISOString().slice(0,10)}/>
     <section className="space-y-3 rounded-xl border bg-card p-4">
       <h2 className="font-semibold">O que mudou no patrimônio</h2>
       {result && before && after ? <>

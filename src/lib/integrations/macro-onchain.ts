@@ -401,7 +401,7 @@ async function fetchTesouroDiretoLive(): Promise<TesouroDiretoData> {
       ...selicBonds,
       ...ipcaBonds,
       ...preBonds,
-    ].map(({ hasSemiannual: _ignored, ...item }) => item);
+    ].map(({name,category,annualRatePct,minInvestmentBrl,unitPriceBrl,maturityDate}) => ({name,category,annualRatePct,minInvestmentBrl,unitPriceBrl,maturityDate}));
 
     return {
       available: selected.length > 0,

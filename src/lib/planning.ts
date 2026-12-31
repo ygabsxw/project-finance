@@ -1,6 +1,6 @@
 import type { Account, FinancialGoal, NetWorthSnapshot, Transaction } from "@prisma/client";
 import { z } from "zod";
-import { bookedBrl, inBrl, internalCategories, money, toNumber } from "./money";
+import { hasKnownBalance, bookedBrl, inBrl, internalCategories, money, toNumber } from "./money";
 
 const DAY = 86400000;
 export interface CashEvent {date:string; name:string; amount:number; kind:"Confirmado"|"Estimado"|"Meta"|"Simulação"}
@@ -11,12 +11,12 @@ function dayOfMonth(now: Date, day:number, offset:number) {
   return last;
 }
 
-export function calendar(now:Date, accounts:Account[], txs:Transaction[], goals:FinancialGoal[], rate:number|null) {
+export function calendar(now:Date, accounts:Account[], txs:Transaction[], goals:FinancialGoal[], rate:number|null, pending:ReadonlySet<string>=new Set()) {
   const start = new Date(iso(now));
   const end = new Date(+start+30*DAY);
   const events: CashEvent[] = [];
   const gaps: string[] = [];
-  let cash = 0;
+  let cash = 0, cashKnown=false;
   const owned = new Map(accounts.filter(a=>a.ownership==="PERSONAL").map(a=>[a.id,a]));
   const next = (day:number)=>{
     const current = dayOfMonth(now,day,0);
@@ -24,18 +24,21 @@ export function calendar(now:Date, accounts:Account[], txs:Transaction[], goals:
   };
   for(const account of owned.values()){
     if(!["CHECKING","CREDIT_CARD"].includes(account.type)) continue;
+    if(!hasKnownBalance(account)) {gaps.push(account.name+" sem saldo informado");continue;}
     const value = inBrl(account.balance,account.currency,rate);
     if(value===null) {gaps.push(account.name+" sem câmbio");continue;}
-    if(account.type==="CHECKING") { cash=money(cash+value);continue; }
+    if(account.type==="CHECKING") { cashKnown=true; cash=money(cash+value);continue; }
     if(value<=0) continue;
     if(!account.dueDay){gaps.push(account.name+" sem vencimento");continue;}
     const due = next(account.dueDay);
-    if(due<end) events.push({date:iso(due),name:"Fatura · "+account.name,amount:-value,kind:"Confirmado"});
+    if(due<end) events.push({date:iso(due),name:"Fatura · "+account.name,amount:-value,kind:"Estimado"});
   }
+  if (!cashKnown) gaps.push("Sem saldo de conta corrente");
   const seen=new Set<string>();
   for(const tx of [...txs].sort((a,b)=>+b.date- +a.date)){
     const account = owned.get(tx.accountId);
     if(!account || account.type!=="CHECKING" || tx.isInternalTransfer || internalCategories.includes(tx.category)) continue;
+    if(pending.has(tx.id)){gaps.push("Possível duplicidade");continue;}
     if(tx.reconciliation!=="CONFIRMED") {if(tx.reconciliation==="PENDING") gaps.push("Lançamento a conferir");continue;}
     const key = JSON.stringify([tx.accountId,tx.type,tx.description.toLowerCase()]);
     const future = iso(tx.date)>iso(start);
@@ -55,7 +58,7 @@ export function calendar(now:Date, accounts:Account[], txs:Transaction[], goals:
     const due = next(goal.targetDate.getUTCDate());
     if(due<end && amount>0) events.push({date:iso(due),name:goal.name,amount:-amount,kind:"Meta"});
   }
-  return {cash,events,gaps};
+  return {cash,cashKnown,events,gaps};
 }
 
 export function project(cash:number,events:CashEvent[]) {
