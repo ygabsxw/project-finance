@@ -74,6 +74,15 @@ async function main() {
   );
   assert.equal(complete.complete, true);
   if (complete.complete) assert.equal(complete.balances.get("BTC")?.toString(), "0.03");
+  for (const free of ["0.00000000", "0.01"]) {
+    const spot = await readBinanceInventory(async (path) =>
+      path.endsWith("/account")
+        ? { balances: [{ asset: "OLD-TICKER", free, locked: "0" }] }
+        : { rows: [], total: 0 },
+    );
+    assert.equal(spot.complete, free === "0.00000000");
+    if (spot.complete) assert.equal(spot.balances.size, 0);
+  }
 
   const partial = await readBinanceInventory(async (path) => {
     if (path.includes("/locked/")) throw new Error("Synthetic Earn outage");

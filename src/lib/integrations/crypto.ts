@@ -41,8 +41,16 @@ const symbolSchema = z.string().regex(/^[A-Z0-9]{1,30}$/);
 const quantitySchema = z.string().regex(/^\d+(?:\.\d+)?$/)
   .transform((value) => new Prisma.Decimal(value))
   .refine((value) => value.lt(10_000_000_000));
+const spotBalanceSchema = z.object({
+  asset: z.string().min(1).max(64),
+  free: quantitySchema,
+  locked: quantitySchema,
+}).refine(({ asset, free, locked }) =>
+  // Spot includes historical assets with zero balances and symbols we cannot price.
+  (free.isZero() && locked.isZero()) || symbolSchema.safeParse(asset).success,
+{ path: ["asset"] });
 const binanceAccountSchema = z.object({
-  balances: z.array(z.object({ asset: symbolSchema, free: quantitySchema, locked: quantitySchema })),
+  balances: z.array(spotBalanceSchema),
   updateTime: z.number().positive().optional(),
 });
 
