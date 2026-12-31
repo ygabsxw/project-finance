@@ -13,6 +13,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { SIGN_IN_ERROR } from "@/lib/auth-email";
 
 interface LoginFormProps {
   queryError?: string;
@@ -27,8 +28,8 @@ export function LoginForm({ queryError }: LoginFormProps) {
   );
 
   const queryMessage =
-    queryError === "unauthorized"
-      ? "Acesso negado: este e-mail não está autorizado."
+    queryError === "acesso"
+      ? SIGN_IN_ERROR
       : queryError === "config"
         ? "Variáveis do Supabase Auth não configuradas no ambiente."
         : undefined;
