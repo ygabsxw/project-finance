@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { requireAuthorizedUser, UnauthorizedError } from "@/lib/auth-guard";
 import { planRuleChanges } from "@/lib/engines/classifier";
-import { reconciliationInclude, REVIEWABLE_IMPORT_SOURCES, reviewCandidates } from "@/lib/engines/reconciliation";
+import { reconciliationInclude, REVIEWABLE_IMPORT_SOURCES, reopenedImportReviews, reviewCandidates } from "@/lib/engines/reconciliation";
 import { rulePreviewFingerprint } from "@/lib/engines/rule-batches";
 import { formatDateBr, RECURRENCE_LABELS } from "@/lib/format";
 import { prisma } from "@/lib/prisma";
@@ -120,7 +120,7 @@ export default async function ReviewPage({ searchParams }: {
   const until = validatedUntil.success ? validatedUntil.data : new Date(now + dayMs).toISOString().slice(0, 10);
   const page = z.coerce.number().int().min(1).max(10_000).catch(1).parse(params.pagina);
 
-  const [provisional, pendingBank, transferHints, history, hidden] = await Promise.all([
+  const [provisional, pendingBank, transferHints, history, hidden, reopened] = await Promise.all([
     prisma.transaction.findMany({
       where: { source: { in: REVIEWABLE_IMPORT_SOURCES }, reconciliation: "PENDING" },
       include: reconciliationInclude,
@@ -152,6 +152,7 @@ export default async function ReviewPage({ searchParams }: {
       orderBy: [{ updatedAt: "desc" }, { id: "asc" }],
       take: 15,
     }),
+    reopenedImportReviews(),
   ]);
 
   const [proposals, transfers] = await Promise.all([
@@ -203,6 +204,25 @@ export default async function ReviewPage({ searchParams }: {
           {provisional.length > PAGE_SIZE && <Link className="underline underline-offset-4" href={`/revisao?pagina=${page + 1}`}>Próxima página</Link>}
         </nav>
       </section>
+
+      {reopened.length > 0 && (
+        <section aria-labelledby="possibly-repeated" className="space-y-3">
+          <h2 id="possibly-repeated" className="text-base font-semibold">Possíveis duplicidades após a confirmação</h2>
+          <p className="text-sm text-muted-foreground">O banco informou estes registros depois da revisão anterior. Os dois lançamentos continuam nos totais até você confirmar a correspondência.</p>
+          {reopened.map(({ entry, matches }) => (
+            <article key={entry.id} className="space-y-3 rounded-xl border bg-card p-4">
+              <EntryDetail entry={entry} />
+              {matches.map(({ candidate }) => (
+                <div key={candidate.id} className="flex flex-wrap justify-between gap-3 rounded-lg bg-muted/50 p-3">
+                  <EntryDetail entry={candidate} />
+                  <ReviewButton fields={{ kind: "SHORTCUT_MATCH", entryId: entry.id, candidateId: candidate.id }} label="Confirmar como o mesmo lançamento" />
+                </div>
+              ))}
+              <ReviewButton fields={{ kind: "SHORTCUT_STANDALONE", entryId: entry.id }} label="Manter lançamentos separados" secondary />
+            </article>
+          ))}
+        </section>
+      )}
 
       <section aria-labelledby="transfers" className="space-y-3">
         <h2 id="transfers" className="text-base font-semibold">Transferências entre contas próprias</h2>
