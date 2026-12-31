@@ -17,7 +17,10 @@ export function isVaultOwner(
 ): boolean {
   if (user.is_anonymous || !isAuthorizedEmail(user.email, env)) return false;
   const ownerId = env.ALLOWED_USER_ID?.trim().toLowerCase();
-  return !ownerId || user.id.toLowerCase() === ownerId;
+  // Preserve existing password-only installations, but never drop the
+  // identity binding silently when the instance requires a second factor.
+  if (!ownerId) return !isMfaEnforced(env);
+  return user.id.toLowerCase() === ownerId;
 }
 
 export function isMfaEnforced(env: Readonly<Record<string, string | undefined>> = process.env): boolean {

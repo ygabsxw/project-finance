@@ -232,6 +232,13 @@ async function runAuthorizationTests() {
   assert.equal((await getVaultSession(mock({ ...user, email: "outro@example.test" }), env)).status, "FORBIDDEN");
   assert.equal((await getVaultSession(mock({ ...user, is_anonymous: true }), env)).status, "FORBIDDEN");
   assert.equal((await getVaultSession(mock(user), {})).status, "FORBIDDEN");
+  const strict = { ...env, AUTH_REQUIRE_MFA: "1" };
+  const strongSession = mock(enrolled, { sub: id, aal: "aal2" });
+  assert.equal((await getVaultSession(strongSession, strict)).status, "AUTHORIZED");
+  assert.equal((await getVaultSession(strongSession, { ...strict, ALLOWED_USER_ID: " " })).status, "FORBIDDEN");
+  assert.equal((await getVaultSession(strongSession, { ...strict, ALLOWED_USER_ID: "other" })).status, "FORBIDDEN");
+  assert.equal((await getVaultSession(mock(user, { sub: id, aal: "aal2" }), strict)).status, "MFA_REQUIRED");
+  assert.equal((await getVaultSession(mock(enrolled, null, true), strict)).status, "UNAUTHENTICATED");
   assert.equal((await getVaultSession(mock(user, { sub: id, aal: "aal1" }), { ...env, AUTH_REQUIRE_MFA: "1" })).status, "MFA_REQUIRED");
   assert.equal((await getVaultSession(mock(enrolled, { sub: id, aal: "aal1" }), env)).status, "MFA_REQUIRED");
   assert.equal((await getVaultSession(mock(enrolled, { sub: id, aal: "aal2" }), env)).status, "AUTHORIZED");

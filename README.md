@@ -49,8 +49,9 @@ Consulte o template [`env.example`](env.example) para a lista completa de variá
 
 1. **Supabase (PostgreSQL + Auth):**
    - Crie um projeto em [supabase.com](https://supabase.com).
-   - Em **Authentication → Sign In / Providers**, desative **Allow new users to sign up** e crie seu usuário manualmente em **Authentication → Users**.
+   - Em **Authentication → Sign In / Providers**, desative **Allow new users to sign up** e **Allow anonymous sign-ins** e crie seu usuário manualmente em **Authentication → Users**.
    - Preencha `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `DATABASE_URL` (pooler porta `6543` com `?pgbouncer=true`), `DIRECT_URL` (porta `5432`) e `ALLOWED_USER_EMAIL`.
+   - Configure `ALLOWED_USER_ID` com o UUID do titular antes de exigir MFA. Siga o [ensaio de acesso e recuperação](docs/seguranca-autenticacao.md) em instância isolada.
 2. **Open Finance (Meu Pluggy):**
    - Conecte suas instituições no [Meu Pluggy](https://meu.pluggy.ai) e preencha `PLUGGY_CLIENT_ID`, `PLUGGY_CLIENT_SECRET` e `PLUGGY_ITEM_IDS` (IDs separados por vírgula).
 3. **Binance (Cripto — Somente Leitura):**
