@@ -2,10 +2,11 @@
 
 import { revalidatePath } from "next/cache";
 import { requireAuthorizedUser } from "@/lib/auth-guard";
-import { runFullSync } from "@/lib/engines/sync-orchestrator";
+import { runFullSync, type SyncState } from "@/lib/engines/sync-orchestrator";
 
 export interface ManualSyncResult {
   ok: boolean;
+  state: SyncState;
   processed: number;
   updated: number;
   syncedAt: string;
@@ -25,6 +26,7 @@ export async function triggerManualSyncAction(): Promise<ManualSyncResult> {
 
   return {
     ok: summary.ok,
+    state: summary.state,
     processed: summary.rules.processed,
     updated:
       summary.rules.updated +

@@ -1,7 +1,76 @@
-import { AccountType, AssetClass, TransactionType } from "@prisma/client";
-import { PluggyClient, type Investment } from "pluggy-sdk";
-import { classifyTransaction } from "@/lib/engines/classifier";
+import { AccountType, AssetClass, Prisma, TransactionType } from "@prisma/client";
+import { PluggyClient } from "pluggy-sdk";
+import { z } from "zod";
+import { classifyTransaction, type ClassificationRuleInput, normalizeText } from "@/lib/engines/classifier";
+import { deadlineReader, readCursorPages, readNumberedPages } from "@/lib/integrations/pagination";
 import { prisma } from "@/lib/prisma";
+
+const DAY = 24 * 60 * 60 * 1000;
+const amount = z.number().finite().min(-99_999_999_999).max(99_999_999_999);
+const currency = z.string().regex(/^[A-Z]{3}$/);
+const date = z.union([z.date(), z.string().date(), z.string().datetime({ offset: true })])
+  .transform((value) => new Date(value));
+const itemSchema = z.object({
+  status: z.string(),
+  lastUpdatedAt: date.nullish(),
+  connector: z.object({ name: z.string().nullish() }).nullish(),
+});
+const accountSchema = z.object({
+  id: z.string().min(1),
+  itemId: z.string().min(1),
+  name: z.string().min(1),
+  marketingName: z.string().nullish(),
+  type: z.enum(["BANK", "CREDIT"]),
+  balance: amount,
+  currencyCode: currency,
+  updatedAt: date.nullish(),
+  creditData: z.object({
+    creditLimit: amount.nonnegative().nullish(),
+    balanceCloseDate: date.nullish(),
+    balanceDueDate: date.nullish(),
+  }).nullish(),
+});
+const transactionSchema = z.object({
+  id: z.string().min(1),
+  accountId: z.string().min(1),
+  date,
+  type: z.enum(["CREDIT", "DEBIT"]),
+  amount,
+  amountInAccountCurrency: amount.nullish(),
+  currencyCode: currency.nullish(),
+  description: z.string(),
+  descriptionRaw: z.string().nullish(),
+  category: z.string().nullish(),
+  status: z.enum(["PENDING", "POSTED"]).optional(),
+  operationType: z.string().nullish(),
+  providerCode: z.string().nullish(),
+  merchant: z.object({ name: z.string().nullish() }).nullish(),
+});
+const investmentSchema = z.object({
+  id: z.string().min(1),
+  itemId: z.string().min(1),
+  type: z.string(),
+  subtype: z.string().nullish(),
+  status: z.string().nullish(),
+  name: z.string().min(1),
+  code: z.string().nullish(),
+  number: z.string().nullish(),
+  amountWithdrawal: amount.nullish(),
+  currencyCode: currency.nullish(),
+  date: date.nullish(),
+  balance: amount.nonnegative().nullish(),
+  quantity: z.number().finite().nonnegative().max(9_999_999_999).nullish(),
+  amountOriginal: amount.nonnegative().nullish(),
+});
+type Investment = z.infer<typeof investmentSchema>;
+type PluggyTransaction = z.infer<typeof transactionSchema>;
+
+export interface PluggyAccountAttempt {
+  accountId: string;
+  state: "SUCCESS" | "FAILED";
+  observedAt?: string;
+  pages?: number;
+}
 
 export interface PluggySyncSummary {
   skipped: boolean;
@@ -9,389 +78,378 @@ export interface PluggySyncSummary {
   accountsUpserted: number;
   transactionsUpserted: number;
   assetsUpserted: number;
+  failureCount: number;
+  pages: number;
+  missingPrices: number;
+  staleItems: number;
+  observedAt?: string;
+  accounts: PluggyAccountAttempt[];
 }
 
-const SHORTCUT_RECONCILE_WINDOW_MS = 72 * 60 * 60 * 1000;
-
-const GENERIC_SHORTCUT_DESC_REGEX =
-  /^(compra n[aã]o especificada|sua conta final\b.*|pix (enviado|recebido)|ita[uú]|inter|flash|caixa|revolut|nomad)$/i;
-
-function isShortcutRawDescription(raw: string): boolean {
-  return raw.startsWith("[") && raw.includes(" • ");
+// SDK v0.98 wraps the first account page. The same authenticated client can
+// call the documented page and pageSize query parameters on /accounts.
+class PagedPluggyClient extends PluggyClient {
+  fetchAccountsPage(itemId: string, page: number) {
+    return this.createGetRequest<unknown>("accounts", { itemId, page, pageSize: 500 });
+  }
 }
 
-function isGenericShortcutDescription(desc: string): boolean {
-  const normalized = desc.trim();
-  if (!normalized) return true;
-  return GENERIC_SHORTCUT_DESC_REGEX.test(normalized);
+function resolveInstitutionName(connector: string | null | undefined, names: string[]): string {
+  const fallback = connector?.trim() || "Open Finance";
+  if (normalizeText(fallback) !== "meupluggy") return fallback;
+  const normalized = normalizeText(names.join(" "));
+  const namesByPattern = [
+    [/itau/, "Itaú"],
+    [/inter/, "Inter"],
+    [/\bxp\b/, "XP"],
+    [/nubank/, "Nubank"],
+    [/bradesco/, "Bradesco"],
+    [/santander/, "Santander"],
+    [/banco do brasil|\bbb\b/, "Banco do Brasil"],
+    [/caixa/, "Caixa"],
+    [/\bbtg\b/, "BTG Pactual"],
+  ] as const;
+  return namesByPattern.find(([pattern]) => pattern.test(normalized))?.[1] ?? fallback;
 }
 
-function mapPluggyAccountType(type: string): AccountType {
-  return type === "CREDIT" ? AccountType.CREDIT_CARD : AccountType.CHECKING;
-}
-
-function resolveInstitutionName(
-  connectorName: string | undefined,
-  accountNames: string[],
-): string {
-  const base = connectorName?.trim() || "Open Finance";
-  if (base.toLowerCase() !== "meupluggy") {
-    return base;
-  }
-
-  const combined = accountNames
-    .join(" ")
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase();
-
-  if (combined.includes("itau")) return "Itaú";
-  if (combined.includes("inter")) return "Inter";
-  if (combined.includes("xp")) return "XP";
-  if (combined.includes("nubank")) return "Nubank";
-  if (combined.includes("bradesco")) return "Bradesco";
-  if (combined.includes("santander")) return "Santander";
-  if (combined.includes("banco do brasil") || combined.includes("bb ")) {
-    return "Banco do Brasil";
-  }
-  if (combined.includes("caixa")) return "Caixa";
-  if (combined.includes("btg")) return "BTG Pactual";
-
-  return base;
-}
-
-function mapPluggyAssetClass(investment: Investment): AssetClass {
-  if (investment.subtype === "REAL_ESTATE_FUND") {
-    return AssetClass.FII;
-  }
-  if (investment.subtype === "BDR" || investment.subtype === "OFFSHORE_FUND") {
-    return AssetClass.US_STOCK;
-  }
-  if (investment.type === "EQUITY" || investment.type === "ETF") {
-    return AssetClass.BR_STOCK;
-  }
+function assetClass(investment: Investment): AssetClass {
+  if (investment.subtype === "REAL_ESTATE_FUND") return AssetClass.FII;
+  if (investment.subtype === "BDR" || investment.subtype === "OFFSHORE_FUND") return AssetClass.US_STOCK;
+  if (investment.type === "EQUITY" || investment.type === "ETF") return AssetClass.BR_STOCK;
   return AssetClass.FIXED_INCOME;
 }
 
-function isLiquidPluggyInvestment(investment: Investment): boolean {
-  if (investment.type !== "FIXED_INCOME") {
-    return false;
-  }
-  return (
-    investment.amountWithdrawal !== null &&
-    investment.amountWithdrawal > 0
-  );
+export function pluggyMonetaryValues(tx: Pick<PluggyTransaction, "amount" | "amountInAccountCurrency" | "currencyCode">, accountCurrency: string) {
+  const originalAmount = new Prisma.Decimal(tx.amount).abs();
+  const settledAmount = tx.amountInAccountCurrency != null
+    ? new Prisma.Decimal(tx.amountInAccountCurrency).abs()
+    : tx.currencyCode === accountCurrency ? originalAmount : null;
+  return {
+    amount: (settledAmount ?? originalAmount).toFixed(2, Prisma.Decimal.ROUND_HALF_UP),
+    originalAmount: originalAmount.toFixed(2, Prisma.Decimal.ROUND_HALF_UP),
+    originalCurrency: tx.currencyCode ?? null,
+    settledAmount: settledAmount?.toFixed(2, Prisma.Decimal.ROUND_HALF_UP) ?? null,
+    accountCurrency,
+  };
 }
 
-/**
- * Synchronizes bank accounts, credit cards, 90-day transactions (classified via classifier.ts),
- * and BR investments from Meu Pluggy using upsert by externalId.
- */
-export async function syncPluggy(): Promise<PluggySyncSummary> {
-  const clientId = process.env.PLUGGY_CLIENT_ID?.trim();
-  const clientSecret = process.env.PLUGGY_CLIENT_SECRET?.trim();
-  const itemIdsRaw = process.env.PLUGGY_ITEM_IDS?.trim();
+async function writeTransactions(
+  db: Prisma.TransactionClient,
+  records: PluggyTransaction[],
+  account: { id: string; currency: string; institution: string },
+  rules: ClassificationRuleInput[],
+  fxRates: ReadonlyMap<number, { rate: number; date: Date } | null>,
+) {
+  let changed = 0;
+  for (let offset = 0; offset < records.length; offset += 300) {
+    const page = records.slice(offset, offset + 300);
+    const existing = await db.transaction.findMany({
+      where: { externalId: { in: page.map((row) => `pluggy-tx-${row.id}`) } },
+    });
+    const previousById = new Map(existing.map((row) => [row.externalId, row]));
+    const newRows: Prisma.TransactionCreateManyInput[] = [];
 
-  if (!clientId || !clientSecret || !itemIdsRaw) {
-    return {
-      skipped: true,
-      itemsSynced: 0,
-      accountsUpserted: 0,
-      transactionsUpserted: 0,
-      assetsUpserted: 0,
-    };
-  }
+    for (const tx of page) {
+      const externalId = `pluggy-tx-${tx.id}`;
+      const previous = previousById.get(externalId);
+      const rawDescription = tx.descriptionRaw?.trim() || tx.description;
+      const verifiedInvoice = tx.providerCode === "PAGAMENTO_FATURA" || tx.operationType === "PAGAMENTO_FATURA";
+      const description = tx.merchant?.name?.trim() || tx.description;
+      const type = tx.type === "CREDIT" ? TransactionType.INCOME : TransactionType.EXPENSE;
+      const money = pluggyMonetaryValues(tx, account.currency);
+      const bankStatus = tx.status === "PENDING" ? "PENDING" : "CONFIRMED";
+      const timelessRate = previous?.accountCurrency === account.currency ? previous.fxRate : null;
+      const fx = account.currency === "USD" && !timelessRate
+        ? fxRates.get(Math.floor(tx.date.getTime() / DAY) * DAY)
+        : null;
 
-  const itemIds = itemIdsRaw
-    .split(",")
-    .map((id) => id.trim())
-    .filter(Boolean);
+      const facts = {
+        ...money,
+        ...(fx ? { fxRate: fx.rate, fxDate: fx.date, fxSource: "HISTORICAL_REFERENCE" } : {}),
+        accountId: account.id,
+        date: tx.date,
+        type,
+        rawDescription,
+      };
 
-  if (itemIds.length === 0) {
-    return {
-      skipped: true,
-      itemsSynced: 0,
-      accountsUpserted: 0,
-      transactionsUpserted: 0,
-      assetsUpserted: 0,
-    };
-  }
+      if (previous) {
+        const settlement = money.settledAmount;
+        const decimalsChanged =
+          !previous.amount.eq(money.amount) ||
+          !previous.originalAmount?.eq(money.originalAmount) ||
+          (settlement === null ? previous.settledAmount !== null : !previous.settledAmount?.eq(settlement));
+        const skipStatusUpdate = previous.reconciliation === "HIDDEN" || previous.reconciliation === "MATCHED";
+        if (!fx && !decimalsChanged && previous.accountId === account.id && previous.type === type &&
+            previous.source === "PLUGGY" && previous.date.getTime() === tx.date.getTime() &&
+            previous.rawDescription === rawDescription && previous.originalCurrency === money.originalCurrency &&
+            previous.accountCurrency === money.accountCurrency && (skipStatusUpdate || previous.reconciliation === bankStatus)) continue;
 
-  const client = new PluggyClient({ clientId, clientSecret });
-  const activeRules = await prisma.classificationRule.findMany({
-    where: { isActive: true },
-    orderBy: { priority: "desc" },
-  });
-
-  const dateFrom = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000)
-    .toISOString()
-    .slice(0, 10);
-
-  let itemsSynced = 0;
-  let accountsUpserted = 0;
-  let transactionsUpserted = 0;
-  let assetsUpserted = 0;
-
-  for (const itemId of itemIds) {
-    const item = await client.fetchItem(itemId);
-    const accountsPage = await client.fetchAccounts(itemId);
-    const institution = resolveInstitutionName(
-      item.connector?.name,
-      accountsPage.results.map((a) => `${a.name} ${a.marketingName ?? ""}`),
-    );
-    const now = new Date();
-
-    for (const acc of accountsPage.results) {
-      const creditLimitValue =
-        typeof acc.creditData?.creditLimit === "number" &&
-        Number.isFinite(acc.creditData.creditLimit)
-          ? acc.creditData.creditLimit.toFixed(2)
-          : undefined;
-      const closingDayValue = acc.creditData?.balanceCloseDate
-        ? new Date(acc.creditData.balanceCloseDate).getUTCDate()
-        : undefined;
-      const dueDayValue = acc.creditData?.balanceDueDate
-        ? new Date(acc.creditData.balanceDueDate).getUTCDate()
-        : undefined;
-
-      const accountRecord = await prisma.account.upsert({
-        where: { externalId: `pluggy-acc-${acc.id}` },
-        update: {
-          name: acc.marketingName?.trim() || acc.name,
-          institution,
-          type: mapPluggyAccountType(acc.type),
-          balance: Number(acc.balance ?? 0).toFixed(2),
-          ...(creditLimitValue !== undefined ? { creditLimit: creditLimitValue } : {}),
-          ...(closingDayValue !== undefined ? { closingDay: closingDayValue } : {}),
-          ...(dueDayValue !== undefined ? { dueDay: dueDayValue } : {}),
-          currency: acc.currencyCode || "BRL",
-          lastSyncAt: now,
-        },
-        create: {
-          externalId: `pluggy-acc-${acc.id}`,
-          name: acc.marketingName?.trim() || acc.name,
-          institution,
-          type: mapPluggyAccountType(acc.type),
-          balance: Number(acc.balance ?? 0).toFixed(2),
-          creditLimit: creditLimitValue ?? null,
-          closingDay: closingDayValue ?? null,
-          dueDay: dueDayValue ?? null,
-          currency: acc.currencyCode || "BRL",
-          lastSyncAt: now,
-        },
-      });
-      accountsUpserted += 1;
-
-      const txs = await client.fetchAllTransactions(acc.id, { dateFrom });
-
-      for (const tx of txs) {
-        const txDate = new Date(tx.date);
-        const absAmount = Math.abs(Number(tx.amount ?? 0));
-        const txType =
-          tx.type === "CREDIT"
-            ? TransactionType.INCOME
-            : TransactionType.EXPENSE;
-
-        const windowStart = new Date(txDate.getTime() - 24 * 60 * 60 * 1000);
-        const windowEnd = new Date(txDate.getTime() + 24 * 60 * 60 * 1000);
-
-        const counterparts = await prisma.transaction.findMany({
-          where: {
-            accountId: { not: accountRecord.id },
-            date: { gte: windowStart, lte: windowEnd },
-          },
-          select: {
-            accountId: true,
-            date: true,
-            amount: true,
-            type: true,
+        // A known monetary correction can change the original record. Existing
+        // user classification and decisions stay on that same stable event ID.
+        const updated = await db.transaction.updateMany({
+          where: { id: previous.id, updatedAt: previous.updatedAt },
+          data: {
+            ...facts,
+            source: "PLUGGY",
+            ...(skipStatusUpdate ? {} : { reconciliation: bankStatus }),
+            ...(previous.source === "LEGACY" ? {
+              manualFields: [...new Set([...previous.manualFields, "description", "category", "recurrenceType", "explanation", "isInternalTransfer"])],
+            } : {}),
+            ...(previous.accountCurrency && previous.accountCurrency !== account.currency && !fx
+              ? { fxRate: null, fxDate: null, fxSource: null }
+              : {}),
           },
         });
-
-        const rawDesc = tx.descriptionRaw?.trim() || tx.description;
-        const cleanDesc = tx.merchant?.name?.trim() || tx.description;
-
-        const classified = classifyTransaction(
-          {
-            accountId: accountRecord.id,
-            institution,
-            date: txDate,
-            amount: absAmount,
-            type: txType,
-            description: cleanDesc,
-            rawDescription: rawDesc,
-            suggestedCategory: tx.category,
-          },
-          activeRules,
-          counterparts,
-        );
-
-        const pluggyExternalId = `pluggy-tx-${tx.id}`;
-        const existingByExternalId = await prisma.transaction.findUnique({
-          where: { externalId: pluggyExternalId },
-          select: { id: true },
-        });
-
-        if (existingByExternalId) {
-          await prisma.transaction.update({
-            where: { id: existingByExternalId.id },
-            data: {
-              accountId: accountRecord.id,
-              date: txDate,
-              amount: absAmount.toFixed(2),
-              type: txType,
-              rawDescription: rawDesc,
-            },
-          });
-        } else {
-          const reconcileStart = new Date(
-            txDate.getTime() - SHORTCUT_RECONCILE_WINDOW_MS,
-          );
-          const reconcileEnd = new Date(
-            txDate.getTime() + SHORTCUT_RECONCILE_WINDOW_MS,
-          );
-
-          const shortcutCandidates = await prisma.transaction.findMany({
-            where: {
-              externalId: null,
-              type: txType,
-              amount: absAmount.toFixed(2),
-              account: {
-                institution: {
-                  equals: institution,
-                  mode: "insensitive",
-                },
-              },
-              date: { gte: reconcileStart, lte: reconcileEnd },
-              rawDescription: { startsWith: "[" },
-            },
-            select: {
-              id: true,
-              date: true,
-              category: true,
-              description: true,
-              rawDescription: true,
-            },
-          });
-
-          const matchingCandidate = shortcutCandidates
-            .filter((c) => isShortcutRawDescription(c.rawDescription))
-            .sort(
-              (a, b) =>
-                Math.abs(a.date.getTime() - txDate.getTime()) -
-                Math.abs(b.date.getTime() - txDate.getTime()),
-            )[0];
-
-          if (matchingCandidate) {
-            const hasGenericDesc = isGenericShortcutDescription(
-              matchingCandidate.description,
-            );
-            const shouldUpgradeMetadata =
-              hasGenericDesc ||
-              matchingCandidate.category === "Outros" ||
-              matchingCandidate.category === "Transferência";
-
-            await prisma.transaction.update({
-              where: { id: matchingCandidate.id },
-              data: {
-                externalId: pluggyExternalId,
-                accountId: accountRecord.id,
-                date: txDate,
-                amount: absAmount.toFixed(2),
-                type: txType,
-                rawDescription: rawDesc,
-                ...(hasGenericDesc ? { description: cleanDesc } : {}),
-                ...(shouldUpgradeMetadata
-                  ? {
-                      category: classified.category,
-                      explanation: classified.explanation,
-                      isRecurring: classified.isRecurring,
-                      recurrenceType: classified.recurrenceType,
-                      isInternalTransfer: classified.isInternalTransfer,
-                      ruleId: classified.ruleId,
-                    }
-                  : {}),
-              },
-            });
-          } else {
-            await prisma.transaction.create({
-              data: {
-                externalId: pluggyExternalId,
-                accountId: accountRecord.id,
-                date: txDate,
-                amount: absAmount.toFixed(2),
-                type: txType,
-                category: classified.category,
-                description: cleanDesc,
-                rawDescription: rawDesc,
-                explanation: classified.explanation,
-                isRecurring: classified.isRecurring,
-                recurrenceType: classified.recurrenceType,
-                isInternalTransfer: classified.isInternalTransfer,
-                ruleId: classified.ruleId,
-              },
-            });
-          }
-        }
-        transactionsUpserted += 1;
-      }
-    }
-
-    const investmentsPage = await client.fetchInvestments(itemId);
-    for (const inv of investmentsPage.results) {
-      if (inv.status === "TOTAL_WITHDRAWAL") {
+        if (!updated.count) throw new Error("CONCURRENT_TRANSACTION_EDIT");
+        changed += updated.count;
         continue;
       }
 
-      const quantity = Number(inv.quantity ?? 1) > 0 ? Number(inv.quantity) : 1;
-      const balance = Number(inv.balance ?? inv.amount ?? 0);
-      const currentPrice =
-        Number(inv.value ?? 0) > 0
-          ? Number(inv.value)
-          : quantity > 0
-            ? balance / quantity
-            : balance;
-      const originalTotal = Number(inv.amountOriginal ?? balance);
-      const averagePrice =
-        quantity > 0 ? originalTotal / quantity : currentPrice;
-
-      await prisma.asset.upsert({
-        where: { externalId: `pluggy-inv-${inv.id}` },
-        update: {
-          symbol: (inv.code || inv.number || inv.name).slice(0, 32).toUpperCase(),
-          name: inv.name,
-          assetClass: mapPluggyAssetClass(inv),
-          institution,
-          quantity: quantity.toFixed(8),
-          averagePrice: Math.max(0, averagePrice).toFixed(4),
-          currentPrice: Math.max(0, currentPrice).toFixed(4),
-          currency: inv.currencyCode || "BRL",
-          isLiquid: isLiquidPluggyInvestment(inv),
-        },
-        create: {
-          externalId: `pluggy-inv-${inv.id}`,
-          symbol: (inv.code || inv.number || inv.name).slice(0, 32).toUpperCase(),
-          name: inv.name,
-          assetClass: mapPluggyAssetClass(inv),
-          institution,
-          quantity: quantity.toFixed(8),
-          averagePrice: Math.max(0, averagePrice).toFixed(4),
-          currentPrice: Math.max(0, currentPrice).toFixed(4),
-          currency: inv.currencyCode || "BRL",
-          isLiquid: isLiquidPluggyInvestment(inv),
-        },
+      const classified = classifyTransaction({
+        accountId: account.id,
+        institution: account.institution,
+        date: tx.date,
+        amount: money.amount,
+        type,
+        description,
+        rawDescription: verifiedInvoice ? `PAGAMENTO FATURA ${rawDescription}` : rawDescription,
+        suggestedCategory: tx.category,
+      }, rules);
+      newRows.push({
+        ...facts,
+        ...classified,
+        externalId,
+        source: "PLUGGY",
+        reconciliation: bankStatus,
+        description,
       });
-      assetsUpserted += 1;
     }
 
-    itemsSynced += 1;
+    if (newRows.length) {
+      changed += (await db.transaction.createMany({ data: newRows, skipDuplicates: true })).count;
+    }
+  }
+  return changed;
+}
+
+async function loadHistoricalFx(records: PluggyTransaction[], accountCurrency: string) {
+  const rates = new Map<number, { rate: number; date: Date } | null>();
+  if (accountCurrency !== "USD") return rates;
+  const days = new Set(records.map((tx) => Math.floor(tx.date.getTime() / DAY) * DAY));
+  // Use observations preceding the day. Date-only statements have no known intraday time.
+  const snapshots = days.size ? await prisma.netWorthSnapshot.findMany({
+    where: { fxDate: { not: null, lte: new Date(Math.max(...days)), gte: new Date(Math.min(...days) - 4 * DAY) } },
+    select: { fxDate: true, usdBrlRate: true },
+    orderBy: [{ fxDate: "asc" }, { date: "asc" }],
+  }) : [];
+  let index = 0;
+  let last: typeof snapshots[number] | undefined;
+  for (const day of [...days].sort((a, b) => a - b)) {
+    while (index < snapshots.length && (snapshots[index].fxDate?.getTime() ?? Infinity) <= day) {
+      const candidate = snapshots[index++];
+      if (candidate.usdBrlRate?.gt(0)) last = candidate;
+    }
+    const date = last?.fxDate;
+    const rate = last?.usdBrlRate;
+    rates.set(day, date && rate && day - date.getTime() < 4 * DAY ? { rate: rate.toNumber(), date } : null);
+  }
+  return rates;
+}
+
+export async function persistPluggyInventory(
+  records: Investment[],
+  itemId: string,
+  institution: string,
+  observedAt: Date,
+  allowAbsenceClosure: boolean,
+) {
+  return prisma.$transaction(async (db) => {
+    const observed: string[] = [];
+    let count = 0;
+    let missingPrices = 0;
+    for (const row of records) {
+      const externalId = `pluggy-inv-${row.id}`;
+      observed.push(externalId);
+      if (row.status === "TOTAL_WITHDRAWAL") {
+        count += (await db.asset.updateMany({
+          where: { externalId, closedAt: null },
+          data: { quantity: 0, closedAt: row.date ?? observedAt, sourceItemId: itemId },
+        })).count;
+        continue;
+      }
+
+      if (!row.currencyCode || row.balance == null || row.quantity === 0 || row.balance === 0) {
+        missingPrices++;
+        continue;
+      }
+      const quantity = row.quantity ?? 1;
+      const price = new Prisma.Decimal(row.balance).div(quantity);
+      const cost = row.amountOriginal != null && row.amountOriginal > 0
+        ? new Prisma.Decimal(row.amountOriginal).div(quantity).toFixed(4)
+        : null;
+
+      const data = {
+        symbol: (row.code || row.number || row.name).slice(0, 32).toUpperCase(),
+        name: row.name,
+        assetClass: assetClass(row),
+        institution,
+        sourceItemId: itemId,
+        quantity: quantity.toFixed(8),
+        currentPrice: price.toFixed(4),
+        currency: row.currencyCode,
+        priceAt: row.date ?? null,
+        isLiquid: row.type === "FIXED_INCOME" && (row.amountWithdrawal ?? 0) > 0,
+        closedAt: null,
+      };
+      await db.asset.upsert({
+        where: { externalId },
+        update: {
+          ...data,
+          ...(cost !== null ? { averagePrice: cost, costCurrency: row.currencyCode, costKnown: true } : {}),
+        },
+        create: {
+          ...data,
+          externalId,
+          averagePrice: cost ?? "0.0000",
+          costCurrency: cost !== null ? row.currencyCode : null,
+          costKnown: cost !== null,
+        },
+      });
+      count++;
+    }
+
+    // A complete inventory for a fresh, successful item can close positions
+    // previously attributed to that same item. Unknown legacy ownership is preserved.
+    if (missingPrices === 0 && allowAbsenceClosure) {
+      count += (await db.asset.updateMany({
+        where: { sourceItemId: itemId, externalId: { startsWith: "pluggy-inv-", notIn: observed }, closedAt: null },
+        data: { quantity: 0, closedAt: observedAt },
+      })).count;
+    }
+    return { count, missingPrices };
+  }, { timeout: 20_000 });
+}
+
+export async function syncPluggy(): Promise<PluggySyncSummary> {
+  const clientId = process.env.PLUGGY_CLIENT_ID?.trim();
+  const clientSecret = process.env.PLUGGY_CLIENT_SECRET?.trim();
+  const itemIds = [...new Set((process.env.PLUGGY_ITEM_IDS ?? "").split(",").map((id) => id.trim()).filter(Boolean))];
+  const configured = Boolean(clientId && clientSecret && itemIds.length);
+  const summary: PluggySyncSummary = {
+    skipped: !configured, itemsSynced: 0, accountsUpserted: 0, transactionsUpserted: 0,
+    assetsUpserted: 0, failureCount: 0, pages: 0, missingPrices: 0, staleItems: 0, accounts: [],
+  };
+  if (!clientId || !clientSecret || !itemIds.length) return summary;
+
+  const client = new PagedPluggyClient({ clientId, clientSecret });
+  const deadline = Date.now() + 60_000;
+  const read = deadlineReader(deadline);
+  const rules = await prisma.classificationRule.findMany({
+    where: { isActive: true },
+    orderBy: [{ priority: "desc" }, { id: "asc" }],
+  });
+
+  for (const itemId of itemIds) {
+    const before = summary.failureCount;
+    try {
+      const item = itemSchema.parse(await read(() => client.fetchItem(itemId)));
+      const observedAt = item.lastUpdatedAt;
+      if (item.status !== "UPDATED" || !observedAt || observedAt.getTime() > Date.now() + 60_000) {
+        summary.failureCount++;
+        continue;
+      }
+      const stale = Date.now() - observedAt.getTime() >= 3 * DAY;
+      if (stale) summary.staleItems++;
+      if (!summary.observedAt || observedAt.getTime() < new Date(summary.observedAt).getTime()) {
+        summary.observedAt = observedAt.toISOString();
+      }
+      let institution = resolveInstitutionName(item.connector?.name, []);
+      try {
+        const accounts = await readNumberedPages((page) => read(() => client.fetchAccountsPage(itemId, page)), accountSchema, (row) => row.id);
+        summary.pages += accounts.pages;
+        if (accounts.records.some((account) => account.itemId !== itemId)) throw new Error("ACCOUNT_ITEM_MISMATCH");
+        institution = resolveInstitutionName(item.connector?.name, accounts.records.map((row) => `${row.name} ${row.marketingName ?? ""}`));
+
+        for (const account of accounts.records) {
+          const externalId = `pluggy-acc-${account.id}`;
+          const existing = await prisma.account.findUnique({ where: { externalId } });
+          try {
+            // First import covers 90 days. Repeated pulls revisit a short overlap and
+            // page to completion, including corrections inside the selected interval.
+            const previous = existing?.lastSyncAt;
+            const lookback = new Date(Date.now() - 90 * DAY);
+            const dateFrom = (previous
+              ? new Date(Math.max(lookback.getTime(), Math.min(previous.getTime(), Date.now()) - 14 * DAY))
+              : lookback).toISOString().slice(0, 10);
+            const transactions = await readCursorPages(
+              (after) => read(() => client.fetchTransactionsCursor(account.id, { dateFrom, after })),
+              transactionSchema,
+              (row) => row.id,
+            );
+            summary.pages += transactions.pages;
+            if (transactions.records.some((row) => row.accountId !== account.id)) throw new Error("TRANSACTION_ACCOUNT_MISMATCH");
+            const fx = await loadHistoricalFx(transactions.records, account.currencyCode);
+            const result = await prisma.$transaction(async (db) => {
+              const payload = {
+                name: account.marketingName?.trim() || account.name,
+                institution,
+                type: account.type === "CREDIT" ? AccountType.CREDIT_CARD : AccountType.CHECKING,
+                // Pluggy BANK: negative is overdraft. Pluggy CREDIT: positive is
+                // amount owed, negative is a credit from overpayment.
+                balance: account.balance.toFixed(2),
+                currency: account.currencyCode,
+                creditLimit: account.creditData?.creditLimit ?? null,
+                closingDay: account.creditData?.balanceCloseDate?.getUTCDate() ?? null,
+                dueDay: account.creditData?.balanceDueDate?.getUTCDate() ?? null,
+                balanceObservedAt: account.updatedAt ?? observedAt,
+                lastSyncAt: new Date(),
+              };
+              const accountRecord = await db.account.upsert({
+                where: { externalId },
+                create: { externalId, ...payload },
+                update: payload,
+              });
+
+              const count = await writeTransactions(db, transactions.records, accountRecord, rules, fx);
+              return { id: accountRecord.id, count, observation: payload.balanceObservedAt };
+            }, { timeout: 25_000 });
+            summary.accountsUpserted++;
+            summary.transactionsUpserted += result.count;
+            summary.accounts.push({ accountId: result.id, state: "SUCCESS", pages: transactions.pages, observedAt: result.observation.toISOString() });
+          } catch {
+            summary.failureCount++;
+            if (existing) summary.accounts.push({ accountId: existing.id, state: "FAILED" });
+          }
+        }
+      } catch {
+        summary.failureCount++;
+      }
+
+      try {
+        const inventory = await readNumberedPages(
+          (page) => read(() => client.fetchInvestments(itemId, undefined, { page, pageSize: 500 })),
+          investmentSchema,
+          (row) => row.id,
+        );
+        summary.pages += inventory.pages;
+        if (inventory.records.some((row) => row.itemId !== itemId)) throw new Error("INVESTMENT_ITEM_MISMATCH");
+        const active = await persistPluggyInventory(inventory.records, itemId, institution, observedAt, !stale);
+        summary.assetsUpserted += active.count;
+        summary.missingPrices += active.missingPrices;
+      } catch {
+        summary.failureCount++;
+      }
+      if (summary.failureCount === before) summary.itemsSynced++;
+    } catch {
+      summary.failureCount++;
+    }
   }
 
-  return {
-    skipped: false,
-    itemsSynced,
-    accountsUpserted,
-    transactionsUpserted,
-    assetsUpserted,
-  };
+  // Rows imported before item attribution may still represent real property.
+  // Preserve them and report incomplete coverage until independently reviewed.
+  const unverified = await prisma.asset.count({
+    where: { externalId: { startsWith: "pluggy-inv-" }, sourceItemId: null, closedAt: null, quantity: { gt: 0 } },
+  });
+  summary.missingPrices += unverified;
+  return summary;
 }

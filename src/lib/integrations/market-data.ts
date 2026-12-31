@@ -1,20 +1,25 @@
 import { AssetClass } from "@prisma/client";
 import YahooFinance from "yahoo-finance2";
 import { z } from "zod";
-import { toNumber } from "@/lib/engines/classifier";
+import { rateReference } from "@/lib/ledger";
+import { deadlineReader } from "@/lib/integrations/pagination";
 import { fetchCoinGeckoUsdPrices } from "@/lib/integrations/crypto";
 import { prisma } from "@/lib/prisma";
 
 const CACHE_TTL_MS = 60 * 1000;
-const DEFAULT_USD_BRL = 5.7;
 
-const quoteCache = new Map<string, { value: number; expiresAt: number }>();
+interface QuoteObservation {
+  value: number;
+  observedAt: Date | null;
+}
+const quoteCache = new Map<string, QuoteObservation & { expiresAt: number }>();
 
 const yahooFinance = new YahooFinance();
 
 const awesomeApiSchema = z.object({
   USDBRL: z.object({
-    bid: z.coerce.number().positive(),
+    bid: z.coerce.number().finite().positive(),
+    timestamp: z.coerce.number().int().positive(),
   }),
 });
 
@@ -26,135 +31,107 @@ const brapiResponseSchema = z.object({
         shortName: z.string().nullable().optional(),
         longName: z.string().nullable().optional(),
         regularMarketPrice: z.number().positive().nullable().optional(),
+        regularMarketTime: z.string().datetime({ offset: true }).nullish(),
       }),
     )
     .optional(),
 });
 
-function getCached(key: string): number | null {
+function getCached(key: string): QuoteObservation | null {
   const entry = quoteCache.get(key);
   if (!entry || entry.expiresAt <= Date.now()) {
     quoteCache.delete(key);
     return null;
   }
-  return entry.value;
+  return entry;
 }
 
-function setCached(key: string, value: number): void {
-  quoteCache.set(key, {
-    value,
-    expiresAt: Date.now() + CACHE_TTL_MS,
-  });
+function setCached(key: string, value: number, observedAt: Date | null): QuoteObservation {
+  const entry = { value, observedAt, expiresAt: Date.now() + CACHE_TTL_MS };
+  quoteCache.set(key, entry);
+  return entry;
 }
 
-/**
- * Fetches current USD/BRL exchange rate from AwesomeAPI with in-memory cache
- * and fallback to the latest persisted NetWorthSnapshot.
- */
-export async function fetchUsdBrlRate(): Promise<number> {
-  const cached = getCached("FX:USD-BRL");
-  if (cached !== null) {
-    return cached;
-  }
+const DAY = 24 * 60 * 60 * 1000;
+
+export async function fetchObservedUsdBrlRate(): Promise<{ rate: number; date: Date } | null> {
+  const cacheKey = "FX:USD-BRL";
+  const cached = getCached(cacheKey);
+  if (cached?.observedAt) return { rate: cached.value, date: cached.observedAt };
 
   try {
     const response = await fetch(
       "https://economia.awesomeapi.com.br/json/last/USD-BRL",
       { signal: AbortSignal.timeout(8000) },
     );
-    if (response.ok) {
-      const json: unknown = await response.json();
-      const parsed = awesomeApiSchema.safeParse(json);
-      if (parsed.success) {
-        setCached("FX:USD-BRL", parsed.data.USDBRL.bid);
-        return parsed.data.USDBRL.bid;
-      }
-    }
+    if (!response.ok) return null;
+    const parsed = awesomeApiSchema.parse(await response.json());
+    const observedAt = new Date(parsed.USDBRL.timestamp * 1000);
+    const age = Date.now() - observedAt.getTime();
+    if (age < 0 || age >= 4 * DAY) return null;
+    setCached(cacheKey, parsed.USDBRL.bid, observedAt);
+    return { rate: parsed.USDBRL.bid, date: observedAt };
   } catch {
-    // Fall back to database snapshot below
+    return null;
   }
-
-  const latestSnapshot = await prisma.netWorthSnapshot.findFirst({
-    orderBy: { date: "desc" },
-    select: { usdBrlRate: true },
-  });
-
-  return latestSnapshot
-    ? toNumber(latestSnapshot.usdBrlRate)
-    : DEFAULT_USD_BRL;
 }
 
-async function fetchYahooQuote(yahooSymbol: string): Promise<number | null> {
-  const cacheKey = `YF:${yahooSymbol}`;
+export async function fetchUsdBrlRate(): Promise<number> {
+  const ref = await fetchObservedUsdBrlRate() ?? await rateReference();
+  if (!ref || Date.now() - ref.date.getTime() >= 4 * DAY) throw new Error("Cotação USD/BRL indisponível.");
+  return ref.rate;
+}
+
+async function fetchYahooObservation(symbol: string): Promise<QuoteObservation | null> {
+  const cacheKey = `YF:${symbol}`;
   const cached = getCached(cacheKey);
-  if (cached !== null) {
-    return cached;
-  }
+  if (cached) return cached;
 
   try {
-    const quote = await yahooFinance.quote(yahooSymbol);
+    const read = deadlineReader(Date.now() + 8000);
+    const quote = await read(() => yahooFinance.quote(symbol));
     const price = quote?.regularMarketPrice;
     if (typeof price === "number" && Number.isFinite(price) && price > 0) {
-      setCached(cacheKey, price);
-      return price;
+      return setCached(cacheKey, price, quote.regularMarketTime ?? null);
     }
   } catch {
     return null;
   }
-
   return null;
 }
 
-/**
- * Fetches B3 stock/FII quote via brapi.dev (primary) and falls back to Yahoo Finance (.SA).
- */
-export async function fetchBrQuote(symbol: string): Promise<number | null> {
+async function fetchYahooQuote(symbol: string) {
+  return (await fetchYahooObservation(symbol))?.value ?? null;
+}
+
+async function fetchBrObservation(symbol: string): Promise<QuoteObservation | null> {
   const cleanSymbol = symbol.trim().toUpperCase();
   const cacheKey = `BR:${cleanSymbol}`;
   const cached = getCached(cacheKey);
-  if (cached !== null) {
-    return cached;
-  }
-
+  if (cached) return cached;
   try {
-    const url = new URL(
-      `https://brapi.dev/api/quote/${encodeURIComponent(cleanSymbol)}`,
-    );
+    const url = new URL(`https://brapi.dev/api/quote/${encodeURIComponent(cleanSymbol)}`);
     const token = process.env.BRAPI_TOKEN?.trim();
-    if (token) {
-      url.searchParams.set("token", token);
-    }
-
-    const response = await fetch(url.toString(), {
-      signal: AbortSignal.timeout(8000),
-    });
-
+    if (token) url.searchParams.set("token", token);
+    const response = await fetch(url.toString(), { signal: AbortSignal.timeout(8000), redirect: "error" });
     if (response.ok) {
-      const json: unknown = await response.json();
-      const parsed = brapiResponseSchema.safeParse(json);
-      const price = parsed.data?.results?.[0]?.regularMarketPrice;
-      if (typeof price === "number" && Number.isFinite(price) && price > 0) {
-        setCached(cacheKey, price);
-        return price;
+      const parsed = brapiResponseSchema.safeParse(await response.json());
+      const quote = parsed.data?.results?.[0];
+      if (quote?.regularMarketPrice && quote.symbol.toUpperCase() === cleanSymbol) {
+        return setCached(cacheKey, quote.regularMarketPrice, quote.regularMarketTime ? new Date(quote.regularMarketTime) : null);
       }
     }
   } catch {
-    // Fall back to Yahoo Finance
+    // Consult Yahoo Finance below.
   }
-
-  const yahooTicker = cleanSymbol.endsWith(".SA")
-    ? cleanSymbol
-    : `${cleanSymbol}.SA`;
-  const fallbackPrice = await fetchYahooQuote(yahooTicker);
-  if (fallbackPrice !== null) {
-    setCached(cacheKey, fallbackPrice);
-  }
-  return fallbackPrice;
+  const fallback = await fetchYahooObservation(cleanSymbol.endsWith(".SA") ? cleanSymbol : `${cleanSymbol}.SA`);
+  return fallback ? setCached(cacheKey, fallback.value, fallback.observedAt) : null;
 }
 
-/**
- * Fetches US equity/ETF quote via Yahoo Finance.
- */
+export async function fetchBrQuote(symbol: string): Promise<number | null> {
+  return (await fetchBrObservation(symbol))?.value ?? null;
+}
+
 export async function fetchUsQuote(symbol: string): Promise<number | null> {
   return fetchYahooQuote(symbol.trim().toUpperCase());
 }
@@ -316,51 +293,68 @@ export async function lookupAssetQuote(
 }
 
 export interface MarketRefreshSummary {
-  usdBrlRate: number;
+  usdBrlRate: number | null;
+  fxDate: Date | null;
   updatedAssets: number;
   failedSymbols: string[];
+  requiresFx: boolean;
 }
 
-/**
- * Updates currentPrice for BR_STOCK, FII, and US_STOCK assets in Prisma and returns USD/BRL rate.
- */
 export async function refreshMarketQuotes(): Promise<MarketRefreshSummary> {
-  const usdBrlRate = await fetchUsdBrlRate();
-
-  const assets = await prisma.asset.findMany({
-    where: {
-      assetClass: {
-        in: [AssetClass.BR_STOCK, AssetClass.FII, AssetClass.US_STOCK],
+  const started = Date.now();
+  const [fx, assets, foreignAccounts, foreignAssets] = await Promise.all([
+    fetchObservedUsdBrlRate(),
+    prisma.asset.findMany({
+      where: {
+        assetClass: { in: [AssetClass.BR_STOCK, AssetClass.FII, AssetClass.US_STOCK] },
+        closedAt: null,
+        quantity: { gt: 0 },
+        OR: [{ externalId: null }, { NOT: { externalId: { startsWith: "pluggy-inv-" } } }],
       },
-    },
-  });
-
+      select: { id: true, currency: true, assetClass: true, symbol: true },
+    }),
+    prisma.account.count({ where: { currency: "USD", type: { in: ["CHECKING", "CREDIT_CARD"] } } }),
+    prisma.asset.count({ where: { currency: "USD", closedAt: null, quantity: { gt: 0 } } }),
+  ]);
+  const failed = new Set<string>();
   let updatedAssets = 0;
-  const failedSymbols: string[] = [];
-
+  const bySymbol = new Map<string, typeof assets>();
   for (const asset of assets) {
-    const price =
-      asset.assetClass === AssetClass.US_STOCK
-        ? await fetchUsQuote(asset.symbol)
-        : await fetchBrQuote(asset.symbol);
+    const key = `${asset.assetClass === AssetClass.US_STOCK ? "USD" : "BRL"}:${asset.symbol.toUpperCase()}`;
+    const like = bySymbol.get(key) ?? [];
+    like.push(asset);
+    bySymbol.set(key, like);
+  }
 
-    if (price === null) {
-      failedSymbols.push(asset.symbol);
-      continue;
-    }
-
-    await prisma.asset.update({
-      where: { id: asset.id },
-      data: {
-        currentPrice: price.toFixed(4),
-      },
-    });
-    updatedAssets += 1;
+  const deadline = deadlineReader(started + 30_000);
+  const keys = [...bySymbol];
+  for (let i = 0; i < keys.length; i += 6) {
+    await Promise.all(keys.slice(i, i + 6).map(async ([key, matching]) => {
+      const [currency, symbol] = key.split(":");
+      const quote = await deadline(
+        () => currency === "USD" ? fetchYahooObservation(symbol) : fetchBrObservation(symbol),
+      ).catch(() => null);
+      const observedAt = quote?.observedAt;
+      if (!quote || !observedAt || observedAt.getTime() > Date.now() ||
+          Date.now() - observedAt.getTime() >= 7 * DAY || matching.some((asset) => asset.currency !== currency)) {
+        failed.add(symbol);
+        return;
+      }
+      const updated = await prisma.asset.updateMany({
+        where: { id: { in: matching.map((asset) => asset.id) }, closedAt: null,
+          OR: [{ priceAt: null }, { priceAt: { lt: observedAt } }],
+        },
+        data: { currentPrice: quote.value.toFixed(4), priceAt: observedAt },
+      });
+      updatedAssets += updated.count;
+    }));
   }
 
   return {
-    usdBrlRate,
+    usdBrlRate: fx?.rate ?? null,
+    fxDate: fx?.date ?? null,
     updatedAssets,
-    failedSymbols,
+    failedSymbols: [...failed],
+    requiresFx: foreignAccounts + foreignAssets > 0,
   };
 }

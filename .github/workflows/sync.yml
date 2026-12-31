@@ -19,7 +19,7 @@ jobs:
             exit 1
           fi
 
-          curl --fail --silent --show-error -X POST \
+          curl --fail-with-body --silent --show-error --max-time 185 -X POST \
             -H "Authorization: Bearer ${CRON_SECRET}" \
             "${APP_URL%/}/api/cron/sync"
           echo ""
