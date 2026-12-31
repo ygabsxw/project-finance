@@ -106,3 +106,9 @@
 ## Fase 8 — Vault Wealth Redesign & Goal-Based Investing (v0.10.0 – v0.13.0)
 - [x] **8.1 Fases 1–3 (`v0.10.0–v0.12.1`):** Identidade Vault Wealth, True Obsidian & Champagne Gold, PWA mobile navigation, Drawers na Carteira/Extrato, Raio-X em Fluxo e Configurações em 4 sub-abas.
 - [x] **8.2 Metas & Projetos (`v0.13.0`):** Models `FinancialGoal` + `GoalAssetLink` com RLS, engine de Goal-Based Investing (Selic/CDI/IPCA/IR regressivo/Glide Path), rota `/metas`, simulador *E se?*, vinculação híbrida de ativos, barra mobile com 5 ícones (`Metas` na base e `Ajustes` no menu lateral + Home) e integração no Vault AI.
+
+## Vault Wealth • revisão de 31/12/2026
+- [x] Partida em 7cd06e0 (0.13.1), sem commits posteriores. Integração local em `vault-improvements`. Worktrees de sincronização, privacidade e análises isoladas.
+- [ ] P0 • Núcleo e contenção (B1–B5). Migração aditiva preserva eventos e snapshots legados. Registrar separadamente liquidação, moeda, referência, decisões, execuções e revisões. Tornar opcionais apenas os campos de conversão de snapshots para admitir BRL sem inventar USD. Sem inferência retroativa de custo.
+- [ ] P1 • Fechamento, explicações, proteção, operação e jornadas (A1–A5, A9–A15).
+- [ ] P2 • Calendário, variação, conferência CSV/OFX, análises e comparação de metas (A6–A8).
