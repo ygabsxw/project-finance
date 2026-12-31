@@ -42,6 +42,7 @@ export default async function DashboardHomePage() {
     budgetLimits,
     flow,
     snapshots,
+    grossHistory,
     latestMonthlyInsight,
     cachedLeakAudit,
     indicators,
@@ -62,6 +63,11 @@ export default async function DashboardHomePage() {
       orderBy: { date: "desc" },
       select: {date:true,totalBrl:true,totalUsd:true},
       take: 90,
+    }),
+    prisma.netWorthSnapshot.findMany({
+      where: { quality: "LEGACY", date: { lte: now } },
+      orderBy: { date: "asc" },
+      select: { date: true, totalBrl: true, totalUsd: true },
     }),
     prisma.monthlyInsight.findFirst({ orderBy: { monthKey: "desc" } }),
     prisma.marketIndicatorCache.findUnique({ where: { key: SILENT_LEAKS_CACHE_KEY } }),
@@ -256,83 +262,6 @@ export default async function DashboardHomePage() {
 
   return (
     <div className="space-y-5">
-      <SourceSummary
-        run={lastRun}
-        pending={flow.pending}
-        stale={Boolean((latestMonthlyInsight && !cfoValid) || (cachedLeakAudit && !leakValid))}
-        reference={rate ? reference : null}
-      />
-      <section className="space-y-3 rounded-xl border border-gold/25 bg-card p-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <p className="text-xs text-muted-foreground">Caixa pessoal declarado · BRL</p>
-            <p className="text-2xl font-semibold tabular-nums">
-              {!forecast.cashKnown
-                ? "Não informado"
-                : forecast.gaps.length
-                  ? "Saldo parcial"
-                  : formatCurrency(forecast.cash)}
-            </p>
-          </div>
-          <a href="/planejamento" className="text-sm text-gold">
-            {scenario.rows.length && !forecast.gaps.length
-              ? "Menor saldo projetado " + formatCurrency(scenario.minimum)
-              : "Conferir próximos 30 dias"}{" "}
-            →
-          </a>
-        </div>
-        {scenario.rows[0] && (
-          <p className="text-sm">
-            Próximo compromisso · {formatDateBr(scenario.rows[0].date)} · {scenario.rows[0].name} ·{" "}
-            {formatCurrency(scenario.rows[0].amount)} ({scenario.rows[0].kind})
-          </p>
-        )}
-        {limits.length > 0 && (
-          <a className="block text-sm" href="/gastos">
-            Maior uso do orçamento · {limits[0].category} · {formatCurrency(limits[0].spent)} de{" "}
-            {formatCurrency(limits[0].limit)} →
-          </a>
-        )}
-        <details className="text-xs text-muted-foreground">
-          <summary className="cursor-pointer text-gold">Explicar saldos e patrimônio</summary>
-          <p className="my-2">
-            Caixa soma os saldos das contas correntes próprias. O patrimônio líquido inclui custódia e
-            desconta dívidas, inclusive cartão. Carteiras de corretoras não são somadas à custódia. Benefícios
-            e terceiros ficam fora.
-          </p>
-          {accounts.map((a) => (
-            <p key={a.id}>
-              {a.name} ·{" "}
-              {hasKnownBalance(a) ? a.balance.toFixed(2) + " " + a.currency : "saldo não informado"} ·{" "}
-              {a.ownership !== "PERSONAL"
-                ? "fora do cálculo"
-                : a.type === "CHECKING"
-                  ? "caixa"
-                  : a.type === "CREDIT_CARD"
-                    ? "fatura"
-                    : "saldo agregado excluído"}
-            </p>
-          ))}
-          {assets.map((a) => (
-            <p key={a.id}>
-              {a.symbol} · {a.quantity.toString()} ×{" "}
-              {a.currentPrice.gt(0) ? a.currentPrice.toString() + " " + a.currency : "preço indisponível"} ·{" "}
-              {a.priceAt ? formatDateBr(a.priceAt) : "sem data de cotação"}
-            </p>
-          ))}
-        </details>
-        {stalePrices > 0 && (
-          <p className="text-xs">
-            Preços sem data ou com mais de sete dias em {stalePrices} posição(ões). A avaliação usa os últimos
-            valores declarados.
-          </p>
-        )}
-        {goalsOverview.ratesMissing && (
-          <a className="block text-sm text-gold" href="/metas">
-            Metas com avaliação parcial →
-          </a>
-        )}
-      </section>
       <DashboardView
         kpis={{
           month,
@@ -358,12 +287,95 @@ export default async function DashboardHomePage() {
           totalBrl: toNumber(snap.totalBrl),
           totalUsd: snap.totalUsd === null ? null : toNumber(snap.totalUsd),
         }))}
+        grossHistory={grossHistory.map((snap) => ({
+          dateIso: snap.date.toISOString(),
+          totalBrl: toNumber(snap.totalBrl),
+          totalUsd: snap.totalUsd === null ? null : toNumber(snap.totalUsd),
+        }))}
         monthlyCashflow={monthlyCashflow}
         recommendations={advisorOutput.recommendations}
         cfoInsight={serializedCfoInsight}
         silentLeakAudit={serializedLeakAudit}
         indicators={indicators}
         goalsPreview={goalsOverview.ratesMissing ? null : goalsPreview}
+      >
+        <section className="space-y-3 rounded-xl border border-gold/25 bg-card p-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <p className="text-xs text-muted-foreground">Caixa pessoal declarado · BRL</p>
+              <p className="text-2xl font-semibold tabular-nums">
+                {!forecast.cashKnown
+                  ? "Não informado"
+                  : forecast.gaps.length
+                    ? "Saldo parcial"
+                    : formatCurrency(forecast.cash)}
+              </p>
+            </div>
+            <a href="/planejamento" className="text-sm text-gold">
+              {scenario.rows.length && !forecast.gaps.length
+                ? "Menor saldo projetado " + formatCurrency(scenario.minimum)
+                : "Conferir próximos 30 dias"}{" "}
+              →
+            </a>
+          </div>
+          {scenario.rows[0] && (
+            <p className="text-sm">
+              Próximo compromisso · {formatDateBr(scenario.rows[0].date)} · {scenario.rows[0].name} ·{" "}
+              {formatCurrency(scenario.rows[0].amount)} ({scenario.rows[0].kind})
+            </p>
+          )}
+          {limits.length > 0 && (
+            <a className="block text-sm" href="/gastos">
+              Maior uso do orçamento · {limits[0].category} · {formatCurrency(limits[0].spent)} de{" "}
+              {formatCurrency(limits[0].limit)} →
+            </a>
+          )}
+          <details className="text-xs text-muted-foreground">
+            <summary className="cursor-pointer text-gold">Explicar saldos e patrimônio</summary>
+            <p className="my-2">
+              Caixa soma os saldos das contas correntes próprias. O patrimônio líquido inclui custódia e
+              desconta dívidas, inclusive cartão. Carteiras de corretoras não são somadas à custódia. Benefícios
+              e terceiros ficam fora.
+            </p>
+            {accounts.map((a) => (
+              <p key={a.id}>
+                {a.name} ·{" "}
+                {hasKnownBalance(a) ? a.balance.toFixed(2) + " " + a.currency : "saldo não informado"} ·{" "}
+                {a.ownership !== "PERSONAL"
+                  ? "fora do cálculo"
+                  : a.type === "CHECKING"
+                    ? "caixa"
+                    : a.type === "CREDIT_CARD"
+                      ? "fatura"
+                      : "saldo agregado excluído"}
+              </p>
+            ))}
+            {assets.map((a) => (
+              <p key={a.id}>
+                {a.symbol} · {a.quantity.toString()} ×{" "}
+                {a.currentPrice.gt(0) ? a.currentPrice.toString() + " " + a.currency : "preço indisponível"} ·{" "}
+                {a.priceAt ? formatDateBr(a.priceAt) : "sem data de cotação"}
+              </p>
+            ))}
+          </details>
+          {stalePrices > 0 && (
+            <p className="text-xs">
+              Preços sem data ou com mais de sete dias em {stalePrices} posição(ões). A avaliação usa os últimos
+              valores declarados.
+            </p>
+          )}
+          {goalsOverview.ratesMissing && (
+            <a className="block text-sm text-gold" href="/metas">
+              Metas com avaliação parcial →
+            </a>
+          )}
+        </section>
+      </DashboardView>
+      <SourceSummary
+        run={lastRun}
+        pending={flow.pending}
+        stale={Boolean((latestMonthlyInsight && !cfoValid) || (cachedLeakAudit && !leakValid))}
+        reference={rate ? reference : null}
       />
     </div>
   );

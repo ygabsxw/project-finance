@@ -84,6 +84,9 @@ export interface PluggySyncSummary {
   staleItems: number;
   observedAt?: string;
   accounts: PluggyAccountAttempt[];
+  pendingRechecked?: number;
+  pendingConfirmed?: number;
+  pendingLookupFailed?: boolean;
 }
 
 // SDK v0.98 wraps the first account page. The same authenticated client can
@@ -139,6 +142,7 @@ export async function persistPluggyTransactions(
   account: { id: string; currency: string; institution: string },
   rules: ClassificationRuleInput[],
   fxRates: ReadonlyMap<number, { rate: number; date: Date } | null>,
+  confirmationOnly = false,
 ) {
   let changed = 0;
   for (let offset = 0; offset < records.length; offset += 300) {
@@ -152,6 +156,8 @@ export async function persistPluggyTransactions(
     for (const tx of page) {
       const externalId = `pluggy-tx-${tx.id}`;
       const previous = previousById.get(externalId);
+      if (confirmationOnly && (tx.status !== "POSTED" ||
+          previous?.reconciliation !== "PENDING" || previous.accountId !== account.id)) continue;
       const rawDescription = tx.descriptionRaw?.trim() || tx.description;
       const verifiedInvoice = tx.providerCode === "PAGAMENTO_FATURA" || tx.operationType === "PAGAMENTO_FATURA";
       const description = tx.merchant?.name?.trim() || tx.description;
@@ -167,7 +173,8 @@ export async function persistPluggyTransactions(
           : {}),
         ...(preserveCurrency && previous ? { accountCurrency: previous.accountCurrency } : {}),
       };
-      const bankStatus = tx.status === "PENDING" ? "PENDING" : "CONFIRMED";
+      const bankStatus = tx.status === "PENDING" ||
+        (tx.status === undefined && previous?.reconciliation === "PENDING") ? "PENDING" : "CONFIRMED";
       const timelessRate = previous?.accountCurrency === money.accountCurrency ? previous.fxRate : null;
       const fx = money.accountCurrency === "USD" && !preserveFx && !timelessRate
         ? fxRates.get(Math.floor(tx.date.getTime() / DAY) * DAY)
@@ -240,6 +247,31 @@ export async function persistPluggyTransactions(
     }
   }
   return changed;
+}
+
+export async function readPendingPluggyTransactions(
+  accountId: string,
+  ids: string[],
+  request: (ids: string[], after?: string) => Promise<unknown>,
+) {
+  const records: PluggyTransaction[] = [];
+  let pages = 0;
+  let failed = false;
+  for (let offset = 0; offset < ids.length; offset += 50) {
+    const batch = ids.slice(offset, offset + 50);
+    const requested = new Set(batch);
+    try {
+      const result = await readCursorPages((after) => request(batch, after), transactionSchema, (row) => row.id);
+      if (result.records.some((row) => row.accountId !== accountId || !requested.has(row.id))) {
+        throw new Error("PENDING_TRANSACTION_MISMATCH");
+      }
+      pages += result.pages;
+      records.push(...result.records);
+    } catch {
+      failed = true;
+    }
+  }
+  return { records, pages, failed };
 }
 
 async function loadHistoricalFx(records: PluggyTransaction[], accountCurrency: string) {
@@ -398,7 +430,26 @@ export async function syncPluggy(): Promise<PluggySyncSummary> {
             );
             summary.pages += transactions.pages;
             if (transactions.records.some((row) => row.accountId !== account.id)) throw new Error("TRANSACTION_ACCOUNT_MISMATCH");
-            const fx = await loadHistoricalFx(transactions.records, account.currencyCode);
+            const pending = existing ? await prisma.transaction.findMany({
+              where: { accountId: existing.id, externalId: { startsWith: "pluggy-tx-" },
+                reconciliation: "PENDING", source: { in: ["PLUGGY", "LEGACY"] } },
+              select: { externalId: true },
+            }) : [];
+            const ids = pending.map(({ externalId: id }) => id?.slice("pluggy-tx-".length))
+              .filter((id): id is string => z.string().uuid().safeParse(id).success);
+            const recheck = await readPendingPluggyTransactions(account.id, ids,
+              (batch, after) => read(() => client.fetchTransactionsCursor(account.id, { ids: batch, after })));
+            if (ids.length) {
+              summary.pages += recheck.pages;
+              summary.pendingRechecked = (summary.pendingRechecked ?? 0) + recheck.records.length;
+            }
+            if (recheck.failed || recheck.records.length < ids.length || ids.length < pending.length) {
+              summary.pendingLookupFailed = true;
+            }
+            const posted = recheck.records.filter((row) => row.status === "POSTED");
+            const postedIds = new Set(posted.map((row) => row.id));
+            const recent = transactions.records.filter((row) => !postedIds.has(row.id));
+            const fx = await loadHistoricalFx([...recent, ...posted], account.currencyCode);
             const result = await prisma.$transaction(async (db) => {
               const payload = {
                 name: account.marketingName?.trim() || account.name,
@@ -420,12 +471,14 @@ export async function syncPluggy(): Promise<PluggySyncSummary> {
                 update: payload,
               });
 
-              const count = await persistPluggyTransactions(db, transactions.records, accountRecord, rules, fx);
-              return { id: accountRecord.id, count, observation: payload.balanceObservedAt };
+              const count = await persistPluggyTransactions(db, recent, accountRecord, rules, fx);
+              const confirmed = await persistPluggyTransactions(db, posted, accountRecord, rules, fx, true);
+              return { id: accountRecord.id, count: count + confirmed, confirmed, observation: payload.balanceObservedAt };
             }, { timeout: 25_000 });
             summary.accountsUpserted++;
             summary.transactionsUpserted += result.count;
-            summary.accounts.push({ accountId: result.id, state: "SUCCESS", pages: transactions.pages, observedAt: result.observation.toISOString() });
+            if (ids.length) summary.pendingConfirmed = (summary.pendingConfirmed ?? 0) + result.confirmed;
+            summary.accounts.push({ accountId: result.id, state: "SUCCESS", pages: transactions.pages + recheck.pages, observedAt: result.observation.toISOString() });
           } catch {
             summary.failureCount++;
             if (existing) summary.accounts.push({ accountId: existing.id, state: "FAILED" });

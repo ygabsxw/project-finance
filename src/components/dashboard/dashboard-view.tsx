@@ -5,7 +5,7 @@ import { snapshotWindow } from "@/lib/money";
 import { AccountType } from "@prisma/client";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState, useTransition } from "react";
+import { useEffect, useMemo, useState, useTransition, type ReactNode } from "react";
 import {
   ArrowDownRight,
   ArrowRight,
@@ -144,6 +144,8 @@ export interface DashboardViewProps {
   allocationByInstitution: AllocationSlice[];
   allocationByCurrency: AllocationSlice[];
   snapshots: SnapshotPoint[];
+  grossHistory: SnapshotPoint[];
+  children?: ReactNode;
   monthlyCashflow: MonthlyCashflowPoint[];
   recommendations: Recommendation[];
   cfoInsight?: CfoInsightCardData | null;
@@ -169,6 +171,8 @@ export function DashboardView({
   allocationByInstitution,
   allocationByCurrency,
   snapshots,
+  grossHistory,
+  children,
   monthlyCashflow,
   recommendations,
   cfoInsight = null,
@@ -177,7 +181,7 @@ export function DashboardView({
   goalsPreview = null,
 }: DashboardViewProps) {
   const router = useRouter();
-  const { currency, convertFromBrl, formatMoney } = useCurrency();
+  const { currency, convertFromBrl, formatMoney, privacyMode } = useCurrency();
   const [mounted, setMounted] = useState(false);
   const [evolutionRange, setEvolutionRange] = useState<"7D" | "30D" | "90D">(
     "90D",
@@ -255,6 +259,18 @@ export function DashboardView({
         ),
       })),
     [snapshots, currency],
+  );
+
+  const grossHistoryData = useMemo(
+    () =>
+      grossHistory.filter(item => currency !== "USD" || item.totalUsd !== null).map((item) => ({
+        dateIso: item.dateIso,
+        label: formatDateShortBr(item.dateIso),
+        value: Number(
+          (currency === "USD" ? item.totalUsd! : item.totalBrl).toFixed(2),
+        ),
+      })),
+    [grossHistory, currency],
   );
 
   const filteredEvolutionData = useMemo(() => {
@@ -378,9 +394,197 @@ export function DashboardView({
     );
   }
 
+  function renderPatrimonyChart(points: typeof evolutionData, label: string, fillId: string) {
+    return (
+      <div className="h-52 w-full min-w-0 pt-1 sm:h-64">
+        {mounted && points.length > 0 ? (
+          <ResponsiveContainer width="100%" height="100%">
+            <AreaChart
+              data={points}
+              margin={{ left: 0, right: 6, top: 6, bottom: 0 }}
+            >
+              <defs>
+                <linearGradient id={fillId} x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="5%" stopColor="#D8B66B" stopOpacity={0.34} />
+                  <stop offset="95%" stopColor="#D8B66B" stopOpacity={0} />
+                </linearGradient>
+              </defs>
+              <CartesianGrid strokeDasharray="3 3" opacity={0.08} />
+              <XAxis
+                dataKey="label"
+                tick={{ fontSize: 10 }}
+                minTickGap={24}
+                axisLine={false}
+                tickLine={false}
+              />
+              <YAxis
+                domain={["auto", "auto"]}
+                tick={{ fontSize: 10 }}
+                width={52}
+                axisLine={false}
+                tickLine={false}
+                tickFormatter={(v) => {
+                  if (privacyMode) return "•••";
+                  const num = Number(v);
+                  const prefix = currency === "USD" ? "$" : "R$";
+                  return Math.abs(num) >= 1000
+                    ? `${prefix}${(num / 1000).toFixed(1)}k`
+                    : `${prefix}${num.toFixed(0)}`;
+                }}
+              />
+              <Tooltip
+                {...RECHARTS_TOOLTIP_STYLE}
+                formatter={(value) =>
+                  formatMoney(Number(value ?? 0), currency)
+                }
+              />
+              <Area
+                type="monotone"
+                dataKey="value"
+                name={label}
+                stroke="#D8B66B"
+                strokeWidth={2}
+                fillOpacity={1}
+                fill={`url(#${fillId})`}
+              />
+            </AreaChart>
+          </ResponsiveContainer>
+        ) : (
+          <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
+            Sem registros no período.
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
       {snapshotPending && <p role="status">Saldo salvo. Sincronize novamente para atualizar o histórico.</p>}
+      {/* Executive Hero Net Worth & Evolution Card */}
+      <Card className="min-w-0 overflow-hidden border-gold/25 bg-card bg-[radial-gradient(ellipse_at_top_right,rgba(216,182,107,0.10),transparent_60%)]">
+        <CardContent className="space-y-5 p-4 sm:p-6">
+          <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-medium uppercase tracking-[0.14em] text-gold/90">
+                {kpis.showSubtotal ? "Patrimônio líquido parcial" : "Patrimônio líquido pessoal"} ({currency})
+              </div>
+              <div className="flex flex-wrap items-baseline gap-3">
+                <h1 className="text-3xl font-semibold tracking-tight tabular-nums sm:text-4xl">
+                  {kpis.complete || kpis.showSubtotal ? formatMoney(kpis.totalNetWorthBrl) : "Avaliação pendente"}
+                </h1>
+                {kpis.complete && evolutionDelta ? (
+                  <span
+                    className={
+                      evolutionDelta.isUp
+                        ? "inline-flex items-center rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-xs font-medium tabular-nums text-emerald-500"
+                        : "inline-flex items-center rounded-full bg-rose-500/10 px-2.5 py-0.5 text-xs font-medium tabular-nums text-rose-500"
+                    }
+                  >
+                    {evolutionDelta.isUp ? "+" : ""}
+                    {formatMoney(evolutionDelta.diff, currency)} (
+                    {evolutionDelta.isUp ? "+" : ""}
+                    {evolutionDelta.pct.toFixed(2)}%)
+                  </span>
+                ) : null}
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {!kpis.complete
+                  ? kpis.unpriced.length
+                    ? `Falta cotação ou câmbio para ${kpis.unpriced.join(", ")}.`
+                    : "Falta saldo ou câmbio de uma conta pessoal."
+                  : evolutionDelta
+                  ? `Evolução desde ${evolutionDelta.firstLabel}`
+                  : "Sem série comparável"}
+              </p>
+              {kpis.complete && <p className="text-xs">Ativos {formatMoney(kpis.grossBrl)} · Passivos {formatMoney(kpis.liabilitiesBrl)}</p>}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex rounded-lg border bg-secondary/60 p-0.5">
+                {(["7D", "30D", "90D"] as const).map((range) => (
+                  <button
+                    key={range}
+                    type="button"
+                    onClick={() => setEvolutionRange(range)}
+                    className={
+                      evolutionRange === range
+                        ? "rounded-md bg-card px-2.5 py-1 text-xs font-medium text-gold shadow-xs transition-colors duration-150"
+                        : "rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors duration-150 hover:text-foreground"
+                    }
+                  >
+                    {range}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid min-[360px]:grid-cols-2 gap-2.5 sm:gap-3">
+            <Link
+              href="/transacoes"
+              className="group flex min-w-0 items-center justify-between gap-2 rounded-xl border bg-secondary/35 px-3.5 py-2.5 transition-colors duration-150 hover:border-gold/30 hover:bg-secondary/60"
+            >
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                  <Wallet className="h-3.5 w-3.5 shrink-0 text-gold/80" />
+                  <span className="truncate">Em conta</span>
+                </div>
+                <div className="mt-0.5 break-words text-sm font-semibold tabular-nums sm:text-base">
+                  {kpis.checkingBalanceBrl !== null ? formatMoney(kpis.checkingBalanceBrl) : "Indisponível"}
+                </div>
+              </div>
+              <ArrowRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-gold" />
+            </Link>
+
+            <Link
+              href="/investimentos"
+              className="group flex min-w-0 items-center justify-between gap-2 rounded-xl border bg-secondary/35 px-3.5 py-2.5 transition-colors duration-150 hover:border-gold/30 hover:bg-secondary/60"
+            >
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                  <Landmark className="h-3.5 w-3.5 shrink-0 text-gold" />
+                  <span className="truncate">Investido</span>
+                </div>
+                <div className="mt-0.5 break-words text-sm font-semibold tabular-nums sm:text-base">
+                  {kpis.investedTotalBrl !== null ? formatMoney(kpis.investedTotalBrl) : "Indisponível"}
+                </div>
+              </div>
+              <ArrowRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-gold" />
+            </Link>
+          </div>
+
+          {renderPatrimonyChart(filteredEvolutionData, "Patrimônio líquido", "netWorthFill")}
+        </CardContent>
+      </Card>
+
+      {grossHistoryData.length > 0 && (
+        <Card>
+          <CardHeader>
+            <h2 className="text-base font-semibold">Histórico bruto</h2>
+            <CardDescription>
+              Valores registrados pelo cálculo anterior, antes do desconto de dívidas.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {renderPatrimonyChart(grossHistoryData, "Patrimônio bruto", "grossHistoryFill")}
+            <details className="text-sm">
+              <summary className="cursor-pointer text-muted-foreground">
+                Ver {grossHistoryData.length} registros
+              </summary>
+              <ul className="mt-2 max-h-56 space-y-1 overflow-auto tabular-nums">
+                {grossHistoryData.map((point) => (
+                  <li key={point.dateIso} className="flex justify-between gap-4">
+                    <time dateTime={point.dateIso.slice(0, 10)}>{point.label}</time>
+                    <span>{formatMoney(point.value, currency)}</span>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          </CardContent>
+        </Card>
+      )}
+
       {/* Monthly Pulse (3 concise metrics) */}
       <section className="grid min-[360px]:grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4">
         <Link href={`/transacoes?personal=1&month=${kpis.month}&type=INCOME`} className="block group">
@@ -503,159 +707,7 @@ export function DashboardView({
         </Card>
       ) : null}
 
-      {/* Executive Hero Net Worth & Evolution Card */}
-      <Card className="min-w-0 overflow-hidden border-gold/25 bg-card bg-[radial-gradient(ellipse_at_top_right,rgba(216,182,107,0.10),transparent_60%)]">
-        <CardContent className="space-y-5 p-4 sm:p-6">
-          <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-            <div className="space-y-1.5">
-              <div className="text-[11px] font-medium uppercase tracking-[0.14em] text-gold/90">
-                {kpis.showSubtotal ? "Patrimônio líquido parcial" : "Patrimônio líquido pessoal"} ({currency})
-              </div>
-              <div className="flex flex-wrap items-baseline gap-3">
-                <h1 className="text-3xl font-semibold tracking-tight tabular-nums sm:text-4xl">
-                  {kpis.complete || kpis.showSubtotal ? formatMoney(kpis.totalNetWorthBrl) : "Avaliação pendente"}
-                </h1>
-                {kpis.complete && evolutionDelta ? (
-                  <span
-                    className={
-                      evolutionDelta.isUp
-                        ? "inline-flex items-center rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-xs font-medium tabular-nums text-emerald-500"
-                        : "inline-flex items-center rounded-full bg-rose-500/10 px-2.5 py-0.5 text-xs font-medium tabular-nums text-rose-500"
-                    }
-                  >
-                    {evolutionDelta.isUp ? "+" : ""}
-                    {formatMoney(evolutionDelta.diff, currency)} (
-                    {evolutionDelta.isUp ? "+" : ""}
-                    {evolutionDelta.pct.toFixed(2)}%)
-                  </span>
-                ) : null}
-              </div>
-              <p className="text-xs text-muted-foreground">
-                {!kpis.complete
-                  ? kpis.unpriced.length
-                    ? `Falta cotação ou câmbio para ${kpis.unpriced.join(", ")}.`
-                    : "Falta saldo ou câmbio de uma conta pessoal."
-                  : evolutionDelta
-                  ? `Evolução desde ${evolutionDelta.firstLabel}`
-                  : "Sem série comparável"}
-              </p>
-              {kpis.complete && <p className="text-xs">Ativos {formatMoney(kpis.grossBrl)} · Passivos {formatMoney(kpis.liabilitiesBrl)}</p>}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="inline-flex rounded-lg border bg-secondary/60 p-0.5">
-                {(["7D", "30D", "90D"] as const).map((range) => (
-                  <button
-                    key={range}
-                    type="button"
-                    onClick={() => setEvolutionRange(range)}
-                    className={
-                      evolutionRange === range
-                        ? "rounded-md bg-card px-2.5 py-1 text-xs font-medium text-gold shadow-xs transition-colors duration-150"
-                        : "rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors duration-150 hover:text-foreground"
-                    }
-                  >
-                    {range}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          <div className="grid min-[360px]:grid-cols-2 gap-2.5 sm:gap-3">
-            <Link
-              href="/transacoes"
-              className="group flex min-w-0 items-center justify-between gap-2 rounded-xl border bg-secondary/35 px-3.5 py-2.5 transition-colors duration-150 hover:border-gold/30 hover:bg-secondary/60"
-            >
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                  <Wallet className="h-3.5 w-3.5 shrink-0 text-gold/80" />
-                  <span className="truncate">Em conta</span>
-                </div>
-                <div className="mt-0.5 break-words text-sm font-semibold tabular-nums sm:text-base">
-                  {kpis.checkingBalanceBrl !== null ? formatMoney(kpis.checkingBalanceBrl) : "Indisponível"}
-                </div>
-              </div>
-              <ArrowRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-gold" />
-            </Link>
-
-            <Link
-              href="/investimentos"
-              className="group flex min-w-0 items-center justify-between gap-2 rounded-xl border bg-secondary/35 px-3.5 py-2.5 transition-colors duration-150 hover:border-gold/30 hover:bg-secondary/60"
-            >
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                  <Landmark className="h-3.5 w-3.5 shrink-0 text-gold" />
-                  <span className="truncate">Investido</span>
-                </div>
-                <div className="mt-0.5 break-words text-sm font-semibold tabular-nums sm:text-base">
-                  {kpis.investedTotalBrl !== null ? formatMoney(kpis.investedTotalBrl) : "Indisponível"}
-                </div>
-              </div>
-              <ArrowRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-gold" />
-            </Link>
-          </div>
-
-          <div className="h-52 w-full min-w-0 pt-1 sm:h-64">
-            {mounted && filteredEvolutionData.length > 0 ? (
-              <ResponsiveContainer width="100%" height="100%">
-                <AreaChart
-                  data={filteredEvolutionData}
-                  margin={{ left: 0, right: 6, top: 6, bottom: 0 }}
-                >
-                  <defs>
-                    <linearGradient id="netWorthFill" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#D8B66B" stopOpacity={0.34} />
-                      <stop offset="95%" stopColor="#D8B66B" stopOpacity={0} />
-                    </linearGradient>
-                  </defs>
-                  <CartesianGrid strokeDasharray="3 3" opacity={0.08} />
-                  <XAxis
-                    dataKey="label"
-                    tick={{ fontSize: 10 }}
-                    minTickGap={24}
-                    axisLine={false}
-                    tickLine={false}
-                  />
-                  <YAxis
-                    domain={["auto", "auto"]}
-                    tick={{ fontSize: 10 }}
-                    width={52}
-                    axisLine={false}
-                    tickLine={false}
-                    tickFormatter={(v) => {
-                      const num = Number(v);
-                      const prefix = currency === "USD" ? "$" : "R$";
-                      return Math.abs(num) >= 1000
-                        ? `${prefix}${(num / 1000).toFixed(1)}k`
-                        : `${prefix}${num.toFixed(0)}`;
-                    }}
-                  />
-                  <Tooltip
-                    {...RECHARTS_TOOLTIP_STYLE}
-                    formatter={(value) =>
-                      formatMoney(Number(value ?? 0), currency)
-                    }
-                  />
-                  <Area
-                    type="monotone"
-                    dataKey="value"
-                    name="Patrimônio"
-                    stroke="#D8B66B"
-                    strokeWidth={2}
-                    fillOpacity={1}
-                    fill="url(#netWorthFill)"
-                  />
-                </AreaChart>
-              </ResponsiveContainer>
-            ) : (
-              <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
-                Sem snapshots disponíveis.
-              </div>
-            )}
-          </div>
-        </CardContent>
-      </Card>
+      {children}
 
       {/* Emergency Fund Thermometer */}
       <Card>

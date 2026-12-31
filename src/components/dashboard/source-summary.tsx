@@ -17,6 +17,9 @@ const stages = z.record(
     durationMs: z.number(),
     pages: z.number().optional(),
     missingPrices: z.number().optional(),
+    pendingRechecked: z.number().optional(),
+    pendingConfirmed: z.number().optional(),
+    pendingLookupFailed: z.boolean().optional(),
   }),
 );
 const labels: Record<string, string> = {
@@ -46,18 +49,13 @@ export function SourceSummary({
     <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card p-4 text-sm">
       <details className="min-w-0">
         <summary className="cursor-pointer font-medium">
-          Fontes ·{" "}
-          {run
-            ? delayed
-              ? "Atrasadas"
-              : (status[run.state as keyof typeof status] ?? "Verificar")
-            : "Sem sincronização"}
+          Status da sincronização
         </summary>
         <div className="mt-2 space-y-1 text-xs text-muted-foreground">
           {run && (
             <p>
-              Última tentativa em {run.startedAt.toLocaleString("pt-BR")} · Use Sincronizar para tentar
-              novamente.
+              {delayed ? "Atrasada" : (status[run.state as keyof typeof status] ?? "Verificar")} ·{" "}
+              Última tentativa em {run.startedAt.toLocaleString("pt-BR")}
             </p>
           )}
           {parsed.success &&
@@ -68,6 +66,15 @@ export function SourceSummary({
                 {stage.missingPrices ? `· ${stage.missingPrices} sem preço` : ""}
               </p>
             ))}
+          {parsed.success && parsed.data.pluggy?.pendingRechecked !== undefined && (
+            <p>
+              Pluggy · {parsed.data.pluggy.pendingRechecked} provisórios reconsultados ·{" "}
+              {parsed.data.pluggy.pendingConfirmed ?? 0} confirmados
+            </p>
+          )}
+          {parsed.success && parsed.data.pluggy?.pendingLookupFailed && (
+            <p>Alguns lançamentos provisórios não foram retornados pelo Pluggy.</p>
+          )}
           <p>
             {reference
               ? `USD/BRL ${reference.rate.toFixed(4)} em ${formatDateBr(reference.date)}${reference.source === "BCB_PTAX_SELL" ? " · PTAX venda" : ""}`

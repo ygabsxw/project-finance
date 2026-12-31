@@ -18,6 +18,9 @@ export interface SyncStage {
   observedAt?: string;
   pages?: number;
   missingPrices?: number;
+  pendingRechecked?: number;
+  pendingConfirmed?: number;
+  pendingLookupFailed?: boolean;
   accounts?: PluggyAccountAttempt[];
   code?: string;
 }
@@ -115,9 +118,13 @@ export async function runFullSync(): Promise<FullSyncSummary> {
       addStage("pluggy", state, start, {
         observedAt: result.observedAt, pages: result.pages, accounts: result.accounts,
         missingPrices: result.missingPrices,
+        pendingRechecked: result.pendingRechecked,
+        pendingConfirmed: result.pendingConfirmed,
+        pendingLookupFailed: result.pendingLookupFailed,
         ...(isDegraded(state) ? { code: "BANK_DATA_INCOMPLETE" } : {}),
       });
       if (isDegraded(state)) summary.warnings.push("Open Finance tem dados parciais ou atrasados. Confira as conexões no Pluggy e sincronize novamente.");
+      if (result.pendingLookupFailed) summary.warnings.push("O Pluggy não devolveu todos os lançamentos provisórios solicitados. Eles continuam em revisão.");
     } catch {
       addStage("pluggy", "FAILED", start, { code: "BANK_SYNC_FAILED" });
       summary.warnings.push("Falha na importação do Open Finance. As fontes seguintes continuam disponíveis.");

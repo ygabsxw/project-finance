@@ -134,6 +134,29 @@ async function main() {
   }], account, [], new Map()));
   assert.equal((await prisma.transaction.findUniqueOrThrow({ where: { id: manuallySettled.id } })).settledAmount?.toNumber(), 52);
 
+  const oldDate = new Date("2026-11-01T00:00:00Z");
+  const oldPending = await prisma.transaction.create({ data: {
+    ...ledgerBase, date: oldDate, accountId: account.id, externalId: "pluggy-tx-old",
+    type: "EXPENSE", source: "PLUGGY", reconciliation: "PENDING",
+    description: "Descrição do titular", category: "Compras", manualFields: ["description", "category"],
+  } });
+  const oldObservation = { id: "old", accountId: "provider-bank", date: oldDate, type: "DEBIT" as const,
+    amount: -50, currencyCode: "BRL", description: "Descrição do provedor" };
+  await prisma.$transaction((db) => persistPluggyTransactions(db, [oldObservation], account, [], new Map()));
+  const recheck = (status: "PENDING" | "POSTED" | undefined) => prisma.$transaction((db) =>
+    persistPluggyTransactions(db, [{ ...oldObservation, status }, { ...oldObservation, id: "missing", status }],
+      account, [], new Map(), true));
+  assert.equal(await recheck(undefined), 0);
+  assert.equal(await recheck("PENDING"), 0);
+  assert.equal((await prisma.transaction.findUniqueOrThrow({ where: { id: oldPending.id } })).reconciliation, "PENDING");
+  assert.equal(await recheck("POSTED"), 1);
+  assert.equal(await recheck("POSTED"), 0);
+  const confirmed = await prisma.transaction.findUniqueOrThrow({ where: { id: oldPending.id } });
+  assert.equal(confirmed.reconciliation, "CONFIRMED");
+  assert.equal(confirmed.description, "Descrição do titular");
+  assert.equal(confirmed.category, "Compras");
+  assert.equal(await prisma.transaction.count({ where: { externalId: "pluggy-tx-missing" } }), 0);
+
   const manual = await prisma.transaction.create({ data: {
     ...ledgerBase,
     accountId: account.id,

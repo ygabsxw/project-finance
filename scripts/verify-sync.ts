@@ -5,7 +5,7 @@ import { classificationClues, classifyTransaction, preserveManualClassification 
 import { allowsDailySnapshot } from "../src/lib/engines/sync-orchestrator";
 import { binanceFailureCode, readBinanceInventory } from "../src/lib/integrations/crypto";
 import { readCursorPages, readNumberedPages } from "../src/lib/integrations/pagination";
-import { pluggyMonetaryValues } from "../src/lib/integrations/pluggy";
+import { pluggyMonetaryValues, readPendingPluggyTransactions } from "../src/lib/integrations/pluggy";
 
 import { selectPtaxObservation } from "../src/lib/integrations/ptax";
 
@@ -66,6 +66,22 @@ async function main() {
     async (cursor) => cursor ? { results: [{ id: "two" }], next: null } : { results: [{ id: "one" }], next: "?after=two" },
     record, (row) => row.id,
   ), { records: [{ id: "one" }, { id: "two" }], pages: 2 });
+
+  const oldRow = { id: "old", accountId: "bank", date: "2026-11-01", type: "DEBIT",
+    amount: -50, currencyCode: "BRL", description: "Registro sintético", status: "PENDING" };
+  const queried = await readPendingPluggyTransactions("bank", ["old", "other"], async (ids, after) => {
+    assert.deepEqual(ids, ["old", "other"]);
+    return after
+      ? { results: [{ ...oldRow, id: "other", status: "POSTED" }], next: null }
+      : { results: [oldRow], next: "?after=second" };
+  });
+  assert.deepEqual(queried.records.map((row) => row.status), ["PENDING", "POSTED"]);
+  assert.equal(queried.pages, 2);
+  assert.equal(queried.failed, false);
+  for (const row of [{ ...oldRow, id: "different" }, { ...oldRow, accountId: "other-bank" }]) {
+    const mismatch = await readPendingPluggyTransactions("bank", ["old"], async () => ({ results: [row], next: null }));
+    assert.deepEqual(mismatch, { records: [], pages: 0, failed: true });
+  }
 
   const complete = await readBinanceInventory(async (path) =>
     path.endsWith("/account")
