@@ -156,4 +156,5 @@ As correções abaixo foram verificadas no código e em ambiente sintético. Os 
 
 - [x] A sincronização de homologação em produção renovou as cotações das 13 posições. O câmbio e a leitura do inventário Binance falharam nessa execução.
 - [x] Implementar PTAX de venda como fonte alternativa de USD/BRL e preservar a observação cambial quando o snapshot completo estiver pendente. Registrar códigos sanitizados de falha por etapa do inventário Binance. Tipos, lint e testes offline verificados.
-- [ ] Confirmar o câmbio e identificar a causa da falha da Binance no ambiente da Vercel.
+- [x] Recuperar os 82 lançamentos legados pelo ID oficial do Pluggy com backup e transação única. O provedor marcou dois como provisórios. Registrar a PTAX de venda anterior para o lançamento legado em USD.
+- [x] Validar o câmbio em produção e identificar HTTP 451 nos três endpoints de inventário da Binance. Configurar São Paulo (`gru1`) para que a sincronização manual e a programada usem a região brasileira da Vercel. Validar o resultado do novo deployment.
