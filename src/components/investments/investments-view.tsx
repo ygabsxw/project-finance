@@ -179,7 +179,7 @@ export function InvestmentsView({
   const [assetNotice, setAssetNotice] = useState<string | null>(null);
   const [averagePrice, setAveragePrice] = useState("");
   const [currentPrice, setCurrentPrice] = useState("");
-  const [assetCurrency, setAssetCurrency] = useState<"BRL" | "USD">("BRL");
+  const [assetCurrency, setAssetCurrency] = useState("BRL");
   const [isLiquid, setIsLiquid] = useState(false);
   const [assetError, setAssetError] = useState<string | null>(null);
   const [lookupMessage, setLookupMessage] = useState<string | null>(null);
@@ -347,7 +347,7 @@ export function InvestmentsView({
     setAveragePrice(asset.costKnown ? String(asset.averagePrice) : "");
     setCostCurrency(asset.costCurrency ?? (asset.currency === "USD" ? "USD" : "BRL"));
     setCurrentPrice(String(asset.currentPrice));
-    setAssetCurrency(asset.currency === "USD" ? "USD" : "BRL");
+    setAssetCurrency(asset.currency);
     setIsLiquid(asset.isLiquid);
     setAssetError(null);
     setLookupMessage(null);
@@ -1181,17 +1181,18 @@ export function InvestmentsView({
                 </Select>
               </div>
               <div className="space-y-1">
-                <label className="text-xs font-medium">Moeda</label>
+                <label htmlFor="asset-quote-currency" className="text-xs font-medium">Moeda da cotação</label>
                 <Select
                   value={assetCurrency}
-                  onValueChange={(v) => setAssetCurrency(v as "BRL" | "USD")}
+                  onValueChange={setAssetCurrency}
                 >
-                  <SelectTrigger>
+                  <SelectTrigger id="asset-quote-currency">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="BRL">BRL (R$)</SelectItem>
                     <SelectItem value="USD">USD ($)</SelectItem>
+                    {assetCurrency !== "USD" && assetCurrency !== "BRL" && <SelectItem value={assetCurrency}>{assetCurrency}</SelectItem>}
                   </SelectContent>
                 </Select>
               </div>

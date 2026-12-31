@@ -18,7 +18,7 @@ const upsertAssetSchema = z.object({
   averagePrice: z.number().positive("Preço médio inválido.").max(9_999_999_999).nullable(),
   costCurrency: z.enum(["BRL", "USD"]).nullable(),
   currentPrice: z.coerce.number().finite().nonnegative("Preço atual inválido.").max(9_999_999_999),
-  currency: z.enum(["BRL", "USD"]),
+  currency: z.string().regex(/^[A-Z]{3}$/),
   isLiquid: z.boolean().default(false),
 }).refine((asset) => asset.averagePrice === null || asset.costCurrency !== null, "Informe a moeda do custo.");
 
@@ -52,6 +52,9 @@ export async function upsertAssetAction(input: unknown) {
     where: { id: data.id },
     select: { currentPrice: true, priceAt: true, currency: true },
   }) : null;
+  if (!["BRL", "USD"].includes(data.currency) && existing?.currency !== data.currency) {
+    throw new Error("Selecione BRL ou USD para uma nova posição.");
+  }
   const payload = {
     symbol: data.symbol.toUpperCase(),
     name: data.name,
