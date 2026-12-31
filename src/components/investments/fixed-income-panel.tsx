@@ -24,6 +24,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { cdbEquivalentPctOfCdi, getRegressiveIrRate, netFixedIncomeAnnualPct, simulateFixedIncomeInstrument } from "@/lib/engines/fixed-income";
 import { formatCurrency } from "@/lib/format";
 import type { AllMarketIndicators } from "@/lib/integrations/macro-onchain";
 
@@ -38,65 +39,6 @@ const TERM_OPTIONS = [
   { days: 730, label: "730+d (IR 15,0%)", irRate: 0.15 },
 ] as const;
 
-function getRegressiveIrRate(days: number): number {
-  if (days <= 180) return 0.225;
-  if (days <= 360) return 0.2;
-  if (days <= 720) return 0.175;
-  return 0.15;
-}
-
-interface SimulatedInstrument {
-  id: string;
-  name: string;
-  taxLabel: string;
-  grossAnnualPct: number;
-  grossProfitBrl: number;
-  irPaidBrl: number;
-  netProfitBrl: number;
-  netTotalBrl: number;
-  netAnnualPct: number;
-  realAnnualPct: number;
-}
-
-function simulateFixedIncomeInstrument(params: {
-  id: string;
-  name: string;
-  taxLabel: string;
-  grossAnnualPct: number;
-  principal: number;
-  days: number;
-  taxExempt: boolean;
-  ipcaPct: number;
-}): SimulatedInstrument {
-  const years = Math.max(1 / 365, params.days / 365);
-  const safeGrossPct = Math.max(0, params.grossAnnualPct);
-  const grossFactor = Math.pow(1 + safeGrossPct / 100, years) - 1;
-  const grossProfitBrl = params.principal * grossFactor;
-  const irRate = params.taxExempt ? 0 : getRegressiveIrRate(params.days);
-  const irPaidBrl = grossProfitBrl * irRate;
-  const netProfitBrl = grossProfitBrl - irPaidBrl;
-  const netTotalBrl = params.principal + netProfitBrl;
-  const netAnnualPct =
-    params.principal > 0
-      ? (Math.pow(netTotalBrl / params.principal, 1 / years) - 1) * 100
-      : 0;
-  const realAnnualPct =
-    ((1 + netAnnualPct / 100) / (1 + params.ipcaPct / 100) - 1) * 100;
-
-  return {
-    id: params.id,
-    name: params.name,
-    taxLabel: params.taxLabel,
-    grossAnnualPct: safeGrossPct,
-    grossProfitBrl,
-    irPaidBrl,
-    netProfitBrl,
-    netTotalBrl,
-    netAnnualPct,
-    realAnnualPct,
-  };
-}
-
 interface FixedIncomeOpportunityCard {
   id: string;
   title: string;
@@ -106,8 +48,7 @@ interface FixedIncomeOpportunityCard {
   headlineRate: string;
   netEstimatePct: number;
   realReturnPct: number;
-  equivalentCdbPct: number | null;
-  rationale: string;
+    rationale: string;
 }
 
 type ComparatorInstrumentKind =
@@ -301,7 +242,7 @@ export function FixedIncomePanel({ indicators }: FixedIncomePanelProps) {
     const refLciPct = exemptCdiSlot
       ? Math.max(1, Number(exemptCdiSlot.rateInput) || 90)
       : 90;
-    const equivalentCdbForLci = refLciPct / (1 - irRate);
+    const equivalentCdbForLci = cdbEquivalentPctOfCdi(refLciPct, cdiPct, days);
 
     return {
       principal,
@@ -314,8 +255,7 @@ export function FixedIncomePanel({ indicators }: FixedIncomePanelProps) {
   }, [cdiPct, days, ipcaPct, principalInput, slots]);
 
   const macroRecommendations = useMemo<FixedIncomeOpportunityCard[]>(() => {
-    const irLong = 0.15;
-    const irMed = 0.2;
+    const longDays = 730;
 
     const tesouroIpcaSpread = tesouro?.ipcaPlusRatePct ?? 6.4;
     const tesouroPreRate =
@@ -323,17 +263,17 @@ export function FixedIncomePanel({ indicators }: FixedIncomePanelProps) {
       Number(Math.max(cdiPct - 0.35, 11.5).toFixed(2));
     const selicSpread = tesouro?.selicSpreadPct;
 
-    const cdb100Net = cdiPct * (1 - irLong);
+    const cdb100Net = netFixedIncomeAnnualPct(cdiPct, longDays);
     const lci91Gross = cdiPct * 0.91;
-    const lci91EqCdbLong = 91 / (1 - irLong);
-    const lci91EqCdbMed = 91 / (1 - irMed);
+    const lci91EqCdbLong = cdbEquivalentPctOfCdi(91, cdiPct, longDays);
+    const lci91EqCdbMed = cdbEquivalentPctOfCdi(91, cdiPct, 365);
     const tesouroIpcaGross =
       ((1 + ipcaPct / 100) * (1 + tesouroIpcaSpread / 100) - 1) * 100;
-    const tesouroIpcaNet = tesouroIpcaGross * (1 - irLong);
+    const tesouroIpcaNet = netFixedIncomeAnnualPct(tesouroIpcaGross, longDays);
     const criIpcaSpread = Number(Math.max(5.5, tesouroIpcaSpread - 0.2).toFixed(2));
     const criIpcaNet =
       ((1 + ipcaPct / 100) * (1 + criIpcaSpread / 100) - 1) * 100;
-    const preNet = tesouroPreRate * (1 - irLong);
+    const preNet = netFixedIncomeAnnualPct(tesouroPreRate, longDays);
     const tbillNetUsd = Number((usTbillPct * 0.85).toFixed(2));
 
     const calcReal = (netPct: number) =>
@@ -349,8 +289,7 @@ export function FixedIncomePanel({ indicators }: FixedIncomePanelProps) {
         headlineRate: `~91% CDI (${lci91Gross.toFixed(2)}% a.a. líq.)`,
         netEstimatePct: lci91Gross,
         realReturnPct: calcReal(lci91Gross),
-        equivalentCdbPct: lci91EqCdbLong,
-        rationale: `Para 1 ano (IR 20%) equivale a ${lci91EqCdbMed.toFixed(0)}% do CDI; acima de 2 anos (IR 15%) equivale a ${lci91EqCdbLong.toFixed(0)}% do CDI sem pagar imposto na fonte.`,
+        rationale: `CDB equivalente a ${lci91EqCdbMed?.toFixed(2) ?? "—"}% do CDI em 365 dias e a ${lci91EqCdbLong?.toFixed(2) ?? "—"}% em 730 dias.`,
       },
       {
         id: "reserva-cdi",
@@ -364,19 +303,17 @@ export function FixedIncomePanel({ indicators }: FixedIncomePanelProps) {
             : `100% CDI (${cdiPct.toFixed(2)}% bruto)`,
         netEstimatePct: cdb100Net,
         realReturnPct: calcReal(cdb100Net),
-        equivalentCdbPct: null,
         rationale: `Com Selic em ${selicPct.toFixed(2)}% e IPCA em ${ipcaPct.toFixed(2)}%, o pós-fixado líquido (>720d) entrega ~${calcReal(cdb100Net).toFixed(2)}% ao ano acima da inflação com liquidez imediata.`,
       },
       {
         id: "tesouro-ipca",
         title: "Tesouro IPCA+ Médio/Longo Prazo",
         category: "Inflação Soberana",
-        taxBadge: tesouro?.ipcaPlusRatePct ? "Taxa Real Hoje" : "IR Regressivo",
+        taxBadge: tesouro?.ipcaPlusRatePct ? "Taxa de referência" : "IR Regressivo",
         taxExempt: false,
         headlineRate: `IPCA + ${tesouroIpcaSpread.toFixed(2)}% (~${tesouroIpcaGross.toFixed(2)}% bruto)`,
         netEstimatePct: tesouroIpcaNet,
         realReturnPct: calcReal(tesouroIpcaNet),
-        equivalentCdbPct: null,
         rationale:
           "Protege o poder de compra no longo prazo travando juro real elevado líquido mesmo após a alíquota mínima de 15% de IR.",
       },
@@ -389,7 +326,6 @@ export function FixedIncomePanel({ indicators }: FixedIncomePanelProps) {
         headlineRate: `IPCA + ${criIpcaSpread.toFixed(2)}% (~${criIpcaNet.toFixed(2)}% a.a. líq.)`,
         netEstimatePct: criIpcaNet,
         realReturnPct: calcReal(criIpcaNet),
-        equivalentCdbPct: null,
         rationale:
           "Sem IR sobre o ganho nominal (inclusive sobre a correção da inflação), supera um Tesouro IPCA+ de mesma taxa bruta em eficiência fiscal.",
       },
@@ -399,12 +335,11 @@ export function FixedIncomePanel({ indicators }: FixedIncomePanelProps) {
           ? "Tesouro Prefixado / CDB Pré (FGC)"
           : "CDB Prefixado 2–3 Anos (FGC)",
         category: "Prefixado",
-        taxBadge: tesouro?.prefixadoRatePct ? "Taxa Real Hoje" : "IR Regressivo",
+        taxBadge: tesouro?.prefixadoRatePct ? "Taxa de referência" : "IR Regressivo",
         taxExempt: false,
         headlineRate: `${tesouroPreRate.toFixed(2)}% a.a. bruto`,
         netEstimatePct: preNet,
         realReturnPct: calcReal(preNet),
-        equivalentCdbPct: null,
         rationale:
           "Faz sentido para parcela tática se você acredita que a Selic cairá ao longo dos próximos 24 meses abaixo do juro implícito travado.",
       },
@@ -412,12 +347,11 @@ export function FixedIncomePanel({ indicators }: FixedIncomePanelProps) {
         id: "tbill-usd",
         title: "Caixa em Dólar / Treasury Curta (ex.: SGOV / T-Bills)",
         category: "Dolarizado",
-        taxBadge: usTreasury?.available ? "US T-Bill 3m Hoje" : "Câmbio + 15% Ext.",
+        taxBadge: usTreasury?.available ? "Referência US T-Bill 3m" : "Câmbio + 15% Ext.",
         taxExempt: false,
         headlineRate: `${usTbillPct.toFixed(2)}% a.a. em USD`,
         netEstimatePct: tbillNetUsd,
         realReturnPct: Number((tbillNetUsd - 2.5).toFixed(2)),
-        equivalentCdbPct: null,
         rationale:
           "Diversifica risco Brasil mantendo reserva remunerada em moeda forte (referência Treasury 3m) para futuros aportes em Stocks ou proteção cambial.",
       },
@@ -436,12 +370,12 @@ export function FixedIncomePanel({ indicators }: FixedIncomePanelProps) {
                 Painel Macro de Renda Fixa (BCB &amp; Tesouro Direto)
               </CardTitle>
               <CardDescription>
-                Parâmetros oficiais usados nos cálculos líquidos, taxas reais do Tesouro e ganho acima da inflação.
+                Referências macroeconômicas e premissas usadas para simular o retorno líquido.
               </CardDescription>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
               <Badge variant={macro?.available ? "secondary" : "outline"}>
-                {macro?.available ? "BCB Online" : "Ref. Macro"}
+                {macro?.available ? `Referência macro · ${macro.referenceDate ?? "data indisponível"}` : "Premissas hipotéticas"}
               </Badge>
               <Badge variant={tesouro?.available ? "default" : "outline"}>
                 {tesouro?.available
@@ -454,7 +388,7 @@ export function FixedIncomePanel({ indicators }: FixedIncomePanelProps) {
         <CardContent className="space-y-4">
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
             <div className="rounded-lg border p-3">
-              <div className="text-xs text-muted-foreground">Selic Meta</div>
+              <div className="text-xs text-muted-foreground">{macro?.available ? "Meta Selic" : "Selic hipotética"}</div>
               <div className="mt-1 text-lg font-semibold">
                 {selicPct.toFixed(2)}% a.a.
               </div>
@@ -466,7 +400,7 @@ export function FixedIncomePanel({ indicators }: FixedIncomePanelProps) {
               </div>
             </div>
             <div className="rounded-lg border p-3">
-              <div className="text-xs text-muted-foreground">IPCA 12 meses</div>
+              <div className="text-xs text-muted-foreground">{macro?.available ? "IPCA 12 meses" : "IPCA hipotético"}</div>
               <div className="mt-1 text-lg font-semibold">
                 {ipcaPct.toFixed(2)}% a.a.
               </div>
@@ -478,7 +412,7 @@ export function FixedIncomePanel({ indicators }: FixedIncomePanelProps) {
               </div>
             </div>
             <div className="rounded-lg border p-3">
-              <div className="text-xs text-muted-foreground">US T-Bill 3m</div>
+              <div className="text-xs text-muted-foreground">{usTreasury?.available ? "US T-Bill 3m" : "US T-Bill hipotético"}</div>
               <div className="mt-1 text-lg font-semibold">
                 {usTbillPct.toFixed(2)}% USD
               </div>
@@ -488,7 +422,7 @@ export function FixedIncomePanel({ indicators }: FixedIncomePanelProps) {
           {tesouro?.available && tesouro.bonds.length > 0 ? (
             <div className="space-y-2 border-t pt-3">
               <div className="text-xs font-medium text-muted-foreground">
-                Taxas Oficiais do Tesouro Direto (Hoje)
+                Taxas de referência do Tesouro Direto
               </div>
               <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
                 {tesouro.bonds.map((bond) => {
@@ -536,20 +470,21 @@ export function FixedIncomePanel({ indicators }: FixedIncomePanelProps) {
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
             <Calculator className="h-4 w-4 text-sky-600 dark:text-sky-400" />
-            Comparador Líquido de Renda Fixa
+            Comparador de Renda Fixa
           </CardTitle>
           <CardDescription>
-            Escolha livremente os 3 tipos de título (Pós % CDI, IPCA+ ou Prefixado — tributados ou isentos) e compare o retorno líquido com a tabela regressiva do IR.
+            Compare títulos pós-fixados, IPCA+ e prefixados com taxas constantes e o IR da simulação.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div className="w-full space-y-1 sm:w-48">
-              <label className="text-xs font-medium text-muted-foreground">
+              <label htmlFor="comparator-principal" className="text-xs font-medium text-muted-foreground">
                 Valor Aplicado (BRL)
               </label>
               <Input
                 type="number"
+                id="comparator-principal"
                 min={100}
                 step={500}
                 value={principalInput}
@@ -585,7 +520,7 @@ export function FixedIncomePanel({ indicators }: FixedIncomePanelProps) {
             </span>{" "}
             rende o mesmo no bolso que um CDB de{" "}
             <span className="font-semibold text-emerald-600 dark:text-emerald-400">
-              {comparison.equivalentCdbForLci.toFixed(1)}% do CDI
+              {comparison.equivalentCdbForLci === null ? "taxa indisponível" : `${comparison.equivalentCdbForLci.toFixed(4).replace(".", ",")}% do CDI`}
             </span>
             .
           </div>
@@ -630,7 +565,7 @@ export function FixedIncomePanel({ indicators }: FixedIncomePanelProps) {
                             )
                           }
                         >
-                          <SelectTrigger className="h-8 text-xs">
+                          <SelectTrigger aria-label={`Tipo do título ${slot.label}`} className="h-8 text-xs">
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
@@ -717,7 +652,7 @@ export function FixedIncomePanel({ indicators }: FixedIncomePanelProps) {
             Radar de Oportunidades em Renda Fixa (Máx. 6 Cenários)
           </CardTitle>
           <CardDescription>
-            Benchmarks calculados deterministicamente com Selic ({selicPct.toFixed(2)}%) e IPCA ({ipcaPct.toFixed(2)}%) considerando IR de longo prazo (&gt;720d) ou isenção fiscal.
+            Cenários de 730 dias com Selic ({selicPct.toFixed(2)}%) e IPCA ({ipcaPct.toFixed(2)}%) constantes. Valores líquidos simulam apenas IR, sem tarifas e IOF. CDI estimado como Selic menos 0,10 ponto percentual.
           </CardDescription>
         </CardHeader>
         <CardContent>

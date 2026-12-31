@@ -1,4 +1,4 @@
-import { AccountType } from "@prisma/client";
+import { AccountOwnership, AccountType } from "@prisma/client";
 import { redirect } from "next/navigation";
 import { InvestmentsView } from "@/components/investments/investments-view";
 import {
@@ -8,12 +8,14 @@ import {
   fetchPortfolioNewsRadar,
 } from "@/lib/ai/insights";
 import { requireAuthorizedUser, UnauthorizedError } from "@/lib/auth-guard";
-import { toNumber } from "@/lib/engines/classifier";
+import { inBrl, toNumber } from "@/lib/money";
+import { currentRate } from "@/lib/ledger";
 import { analyzePortfolioQuant } from "@/lib/engines/quant";
 import {
   fetchAssetHistory,
   fetchMarketOverview,
 } from "@/lib/integrations/crypto-analysis";
+import { getMacroMarketIndicators } from "@/lib/integrations/macro-onchain";
 import { prisma } from "@/lib/prisma";
 
 export const dynamic = "force-dynamic";
@@ -41,7 +43,7 @@ function normalizeTab(tab?: string): InvestmentsTabKey {
 export default async function InvestmentsPage({
   searchParams,
 }: {
-  searchParams?: Promise<{ tab?: string }>;
+  searchParams?: Promise<{ tab?: string; analise?: string }>;
 }) {
   try {
     await requireAuthorizedUser();
@@ -59,7 +61,8 @@ export default async function InvestmentsPage({
     assets,
     checkingAccounts,
     targets,
-    latestSnapshot,
+    usdBrlRate,
+    fixedIncomeIndicators,
     quantAnalysis,
     newsRadar,
     opportunityRadar,
@@ -70,24 +73,24 @@ export default async function InvestmentsPage({
     goalAssetLinks,
   ] = await Promise.all([
     prisma.asset.findMany({
+      where: { closedAt: null },
       orderBy: [{ assetClass: "asc" }, { symbol: "asc" }],
     }),
     prisma.account.findMany({
-      where: { type: AccountType.CHECKING },
+      where: { type: AccountType.CHECKING, ownership: AccountOwnership.PERSONAL },
       select: { balance: true, currency: true },
     }),
     prisma.allocationTarget.findMany(),
-    prisma.netWorthSnapshot.findFirst({
-      orderBy: { date: "desc" },
-      select: { usdBrlRate: true },
-    }),
-    analyzePortfolioQuant().catch(() => null),
-    fetchPortfolioNewsRadar().catch(() => null),
-    fetchOpportunityRadar().catch(() => null),
-    fetchCryptoNewsRadar().catch(() => null),
-    fetchCryptoOpportunityRadar().catch(() => null),
-    fetchMarketOverview().catch(() => ({ cards: [], usdBrlRate: 5.7 })),
-    fetchAssetHistory("BTC", "1D").catch(() => null),
+    currentRate(),
+    initialTab === "renda-fixa" ? getMacroMarketIndicators().catch(() => null) : null,
+    initialTab === "acoes" || initialTab === "cripto" || (initialTab === "visao" && resolvedSearchParams.analise === "risco")
+      ? analyzePortfolioQuant(initialTab === "acoes" ? "equities" : initialTab === "cripto" ? "crypto" : "all").catch(() => null) : null,
+    initialTab === "acoes" ? fetchPortfolioNewsRadar().catch(() => null) : null,
+    initialTab === "acoes" ? fetchOpportunityRadar().catch(() => null) : null,
+    initialTab === "cripto" ? fetchCryptoNewsRadar().catch(() => null) : null,
+    initialTab === "cripto" ? fetchCryptoOpportunityRadar().catch(() => null) : null,
+    initialTab === "cripto" ? fetchMarketOverview().catch(() => null) : null,
+    initialTab === "cripto" ? fetchAssetHistory("BTC", "1D").catch(() => null) : null,
     prisma.goalAssetLink
       .findMany({
         include: { goal: { select: { name: true } } },
@@ -109,14 +112,17 @@ export default async function InvestmentsPage({
     });
   }
 
-  const usdBrlRate = latestSnapshot
-    ? toNumber(latestSnapshot.usdBrlRate)
-    : 5.7;
-
-  const checkingCashBrl = checkingAccounts.reduce((sum, acc) => {
-    const bal = Math.max(0, toNumber(acc.balance));
-    return sum + (acc.currency.toUpperCase() === "USD" ? bal * usdBrlRate : bal);
-  }, 0);
+  let checkingCashBrl: number | null = 0;
+  for (const account of checkingAccounts) {
+    const amount = Math.max(0, toNumber(account.balance));
+    if (amount === 0) continue;
+    const converted = inBrl(amount, account.currency, usdBrlRate);
+    if (converted === null) {
+      checkingCashBrl = null;
+      break;
+    }
+    checkingCashBrl += converted;
+  }
 
   return (
     <InvestmentsView
@@ -129,11 +135,16 @@ export default async function InvestmentsPage({
         institution: asset.institution,
         quantity: toNumber(asset.quantity),
         averagePrice: toNumber(asset.averagePrice),
+        costCurrency: asset.costCurrency === "BRL" || asset.costCurrency === "USD" ? asset.costCurrency : null,
+        costKnown: asset.costKnown,
+        priceAtIso: asset.priceAt?.toISOString() ?? null,
         currentPrice: toNumber(asset.currentPrice),
-        currency: asset.currency.toUpperCase() === "USD" ? "USD" : "BRL",
+        currency: asset.currency,
         isLiquid: asset.isLiquid,
       }))}
       checkingCashBrl={checkingCashBrl}
+      valuationRate={usdBrlRate}
+      fixedIncomeIndicators={fixedIncomeIndicators}
       targets={targets.map((t) => ({
         assetClass: t.assetClass,
         targetPercentage: toNumber(t.targetPercentage),
@@ -143,7 +154,7 @@ export default async function InvestmentsPage({
       opportunityRadar={opportunityRadar}
       cryptoNewsRadar={cryptoNewsRadar}
       cryptoOpportunityRadar={cryptoOpportunityRadar}
-      cryptoCards={cryptoOverview.cards}
+      cryptoCards={cryptoOverview?.cards ?? []}
       cryptoInitialHistory={btcInitialHistory}
       goalLinksByAssetId={goalLinksByAssetId}
     />

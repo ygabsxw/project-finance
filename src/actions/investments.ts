@@ -14,12 +14,13 @@ const upsertAssetSchema = z.object({
   name: z.string().trim().min(2, "Informe o nome do ativo.").max(120),
   assetClass: z.nativeEnum(AssetClass),
   institution: z.string().trim().min(1, "Informe a instituição.").max(80),
-  quantity: z.coerce.number().nonnegative("Quantidade inválida."),
-  averagePrice: z.coerce.number().nonnegative("Preço médio inválido."),
-  currentPrice: z.coerce.number().nonnegative("Preço atual inválido."),
+  quantity: z.coerce.number().finite().nonnegative("Quantidade inválida.").max(9_999_999_999),
+  averagePrice: z.number().positive("Preço médio inválido.").max(9_999_999_999).nullable(),
+  costCurrency: z.enum(["BRL", "USD"]).nullable(),
+  currentPrice: z.coerce.number().finite().nonnegative("Preço atual inválido.").max(9_999_999_999),
   currency: z.enum(["BRL", "USD"]),
   isLiquid: z.boolean().default(false),
-});
+}).refine((asset) => asset.averagePrice === null || asset.costCurrency !== null, "Informe a moeda do custo.");
 
 const deleteAssetSchema = z.object({
   id: z.string().min(1),
@@ -29,23 +30,13 @@ const lookupAssetSchema = z.object({
   symbol: z.string().trim().min(1, "Informe o ticker.").max(20),
 });
 
-const allocationTargetsSchema = z
-  .array(
-    z.object({
-      assetClass: z.nativeEnum(AssetClass),
-      targetPercentage: z.coerce.number().min(0).max(100),
-    }),
-  )
-  .min(1)
-  .refine(
-    (items) => {
-      const total = items.reduce((sum, item) => sum + item.targetPercentage, 0);
-      return Math.abs(total - 100) <= 0.01;
-    },
-    {
-      message: "A soma das metas de alocação deve fechar exatamente 100%.",
-    },
-  );
+const allocationTargetsSchema = z.array(z.object({
+  assetClass: z.nativeEnum(AssetClass),
+  targetPercentage: z.number().finite().min(0).max(100).multipleOf(0.01),
+})).length(Object.values(AssetClass).length).refine((items) =>
+  new Set(items.map((item) => item.assetClass)).size === items.length &&
+  items.reduce((sum, item) => sum + Math.round(item.targetPercentage * 100), 0) === 10_000,
+"Informe todas as classes uma vez e some exatamente 100%.");
 
 function revalidateInvestmentRoutes() {
   revalidatePath("/");
@@ -56,14 +47,22 @@ export async function upsertAssetAction(input: unknown) {
   await requireAuthorizedUser();
   const data = upsertAssetSchema.parse(input);
 
+  const currentPrice = data.currentPrice.toFixed(4);
+  const existing = data.id ? await prisma.asset.findUniqueOrThrow({
+    where: { id: data.id },
+    select: { currentPrice: true, priceAt: true, currency: true },
+  }) : null;
   const payload = {
     symbol: data.symbol.toUpperCase(),
     name: data.name,
     assetClass: data.assetClass,
     institution: data.institution,
     quantity: data.quantity.toFixed(8),
-    averagePrice: data.averagePrice.toFixed(4),
-    currentPrice: data.currentPrice.toFixed(4),
+    costCurrency: data.averagePrice === null ? null : data.costCurrency,
+    costKnown: data.averagePrice !== null,
+    priceAt: existing?.currency === data.currency && existing.currentPrice.equals(currentPrice)
+      ? existing.priceAt : data.currentPrice > 0 ? new Date() : null,
+    currentPrice,
     currency: data.currency,
     isLiquid: data.isLiquid,
   };
@@ -71,32 +70,43 @@ export async function upsertAssetAction(input: unknown) {
   if (data.id) {
     await prisma.asset.update({
       where: { id: data.id },
-      data: payload,
+      data: { ...payload, ...(data.averagePrice !== null ? { averagePrice: data.averagePrice.toFixed(4) } : {}) },
     });
   } else {
     await prisma.asset.create({
-      data: payload,
+      data: { ...payload, averagePrice: data.averagePrice?.toFixed(4) ?? "0.0000" },
     });
   }
 
-  await upsertDailyNetWorthSnapshot();
+  let snapshotPending = false;
+  try {
+    await upsertDailyNetWorthSnapshot();
+  } catch {
+    snapshotPending = true;
+  }
   revalidateInvestmentRoutes();
 
-  return { ok: true };
+  return { ok: true, snapshotPending };
 }
 
 export async function deleteAssetAction(input: unknown) {
   await requireAuthorizedUser();
   const { id } = deleteAssetSchema.parse(input);
 
-  await prisma.asset.delete({
-    where: { id },
+  await prisma.asset.updateMany({
+    where: { id, closedAt: null },
+    data: { closedAt: new Date() },
   });
 
-  await upsertDailyNetWorthSnapshot();
+  let snapshotPending = false;
+  try {
+    await upsertDailyNetWorthSnapshot();
+  } catch {
+    snapshotPending = true;
+  }
   revalidateInvestmentRoutes();
 
-  return { ok: true };
+  return { ok: true, snapshotPending };
 }
 
 export async function updateAllocationTargetsAction(input: unknown) {

@@ -1,7 +1,7 @@
 "use client";
 
 import { ArrowDownRight, ArrowUpRight, Loader2 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Area,
   AreaChart,
@@ -39,7 +39,7 @@ import { cn } from "@/lib/utils";
 
 interface CryptoAnalysisViewProps {
   initialCards: MarketOverviewCard[];
-  initialHistory: AssetHistoryResponse;
+  initialHistory: AssetHistoryResponse | null;
   indicators?: AllMarketIndicators | null;
   cryptoQuant?: CryptoQuantResult | null;
   cryptoScores?: CryptoScoreResult[];
@@ -78,9 +78,10 @@ function formatPointLabel(timestamp: number, timeframe: TimeframeId): string {
 }
 
 function formatAxisOrTooltipPrice(
-  value: number,
+  value: number | null,
   currency: "BRL" | "USD",
 ): string {
+  if (value === null || !Number.isFinite(value)) return "Indisponível";
   if (value > 0 && value < 1) {
     return `${currency === "USD" ? "$" : "R$"}${value.toFixed(4)}`;
   }
@@ -97,26 +98,28 @@ export function CryptoAnalysisView({
   cryptoNewsRadar = null,
   cryptoOpportunityRadar = null,
 }: CryptoAnalysisViewProps) {
-  const { currency: globalCurrency, usdBrlRate } = useCurrency();
+  const { currency: globalCurrency } = useCurrency();
   const [mounted, setMounted] = useState(false);
 
   const [selectedAssetId, setSelectedAssetId] = useState<AnalysisAssetId>(
-    initialHistory.assetId,
+    initialHistory?.assetId ?? "BTC",
   );
   const [selectedTimeframe, setSelectedTimeframe] = useState<TimeframeId>(
-    initialHistory.timeframe,
+    initialHistory?.timeframe ?? "1D",
   );
-  const [history, setHistory] = useState<AssetHistoryResponse>(initialHistory);
+  const [history, setHistory] = useState<AssetHistoryResponse | null>(initialHistory);
+  const currentRequest = useRef<AbortController | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   useEffect(() => {
     setMounted(true);
+    return () => currentRequest.current?.abort();
   }, []);
 
   const selectedCard = useMemo(
     () =>
-      initialCards.find((c) => c.id === selectedAssetId) ?? initialCards[0],
+      initialCards.find((c) => c.id === selectedAssetId),
     [initialCards, selectedAssetId],
   );
 
@@ -130,6 +133,10 @@ export function CryptoAnalysisView({
   );
 
   async function loadChart(assetId: AnalysisAssetId, timeframe: TimeframeId) {
+    currentRequest.current?.abort();
+    const request = new AbortController();
+    currentRequest.current = request;
+    setHistory(null);
     setSelectedAssetId(assetId);
     setSelectedTimeframe(timeframe);
     setIsLoading(true);
@@ -138,76 +145,43 @@ export function CryptoAnalysisView({
     try {
       const res = await fetch(
         `/api/market/history?asset=${encodeURIComponent(assetId)}&timeframe=${encodeURIComponent(timeframe)}`,
+        { signal: request.signal },
       );
       if (!res.ok) {
         throw new Error("Erro ao carregar histórico.");
       }
       const data = (await res.json()) as AssetHistoryResponse;
-      setHistory(data);
+      if (data.assetId !== assetId || data.timeframe !== timeframe || data.points.length < 2) throw new Error("Histórico indisponível.");
+      if (currentRequest.current === request) setHistory(data);
     } catch {
-      setErrorMessage("Não foi possível carregar os dados desse período.");
+      if (currentRequest.current === request && !request.signal.aborted) setErrorMessage("Não foi possível carregar os dados desse período.");
     } finally {
-      setIsLoading(false);
+      if (currentRequest.current === request && !request.signal.aborted) setIsLoading(false);
     }
   }
 
-  const chartDisplayCurrency: "BRL" | "USD" =
-    selectedCard?.kind === "CRYPTO"
-      ? globalCurrency
-      : selectedCard?.nativeCurrency ?? "BRL";
+  const chartDisplayCurrency = history?.nativeCurrency ?? selectedCard?.nativeCurrency ?? "USD";
 
   const chartData = useMemo(() => {
-    const firstPoint = history.points[0];
-    const firstPrice = firstPoint?.price ?? 0;
+    if (!history) return [];
+    const firstPrice = history.points[0].price;
 
-    return history.points.map((point) => {
-      const displayPrice =
-        selectedCard?.kind === "CRYPTO"
-          ? chartDisplayCurrency === "BRL"
-            ? point.priceBrl
-            : point.price
-          : point.price;
-      const changeFromStartPct =
-        firstPrice > 0 ? ((point.price - firstPrice) / firstPrice) * 100 : 0;
+    return history.points.map((point) => ({
+      label: formatPointLabel(point.timestamp, history.timeframe),
+      fullDate: new Date(point.timestamp).toLocaleString("pt-BR", {
+        day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit",
+      }),
+      value: point.price,
+      changeFromStartPct: ((point.price - firstPrice) / firstPrice) * 100,
+    }));
+  }, [history]);
 
-      return {
-        label: formatPointLabel(point.timestamp, history.timeframe),
-        fullDate: new Date(point.timestamp).toLocaleString("pt-BR", {
-          day: "2-digit",
-          month: "2-digit",
-          year: "numeric",
-          hour: "2-digit",
-          minute: "2-digit",
-        }),
-        value: Number(displayPrice.toFixed(4)),
-        priceUsd: point.price,
-        priceBrl: point.priceBrl,
-        changeFromStartPct,
-      };
-    });
-  }, [history, selectedCard, chartDisplayCurrency]);
-
-  const displayCurrent =
-    selectedCard?.kind === "CRYPTO" && chartDisplayCurrency === "BRL"
-      ? history.currentPrice * usdBrlRate
-      : history.currentPrice;
-
-  const displayHigh =
-    selectedCard?.kind === "CRYPTO" && chartDisplayCurrency === "BRL"
-      ? history.high * usdBrlRate
-      : history.high;
-
-  const displayLow =
-    selectedCard?.kind === "CRYPTO" && chartDisplayCurrency === "BRL"
-      ? history.low * usdBrlRate
-      : history.low;
-
-  const isPositive = history.changePct >= 0;
+  const isPositive = (history?.changePct ?? 0) >= 0;
   const strokeColor = isPositive ? "#10b981" : "#f43f5e";
 
   function renderAssetCard(card: MarketOverviewCard) {
     const isSelected = card.id === selectedAssetId;
-    const positive24h = card.change24hPct >= 0;
+    const positive24h = (card.change24hPct ?? 0) >= 0;
     const cardCurrency =
       card.kind === "CRYPTO" ? globalCurrency : card.nativeCurrency;
     const cardPrice =
@@ -230,26 +204,28 @@ export function CryptoAnalysisView({
             <div className="text-sm font-semibold">{card.symbol}</div>
             <div className="text-xs text-muted-foreground">{card.name}</div>
           </div>
-          <Badge
+          {card.change24hPct !== null && <Badge
             variant={positive24h ? "secondary" : "destructive"}
             className="text-[11px]"
           >
             {positive24h ? "+" : ""}
             {card.change24hPct.toFixed(2)}%
-          </Badge>
+          </Badge>}
         </div>
         <div className="mt-2.5 text-base font-bold">
           {formatAxisOrTooltipPrice(cardPrice, cardCurrency)}
+          {cardCurrency === "BRL" && cardPrice !== null && card.source === "Binance (USDT)" ? " aprox." : ""}
         </div>
         {card.kind === "CRYPTO" ? (
           <div className="text-xs font-medium text-muted-foreground">
             {cardCurrency === "USD"
               ? formatAxisOrTooltipPrice(card.priceBrl, "BRL")
               : formatAxisOrTooltipPrice(card.price, "USD")}
+            {cardCurrency === "USD" && card.priceBrl !== null && card.source === "Binance (USDT)" ? " aprox." : ""}
           </div>
         ) : null}
         <div className="mt-0.5 text-[11px] text-muted-foreground">
-          {card.subtitle}
+          {card.source ?? "Cotação indisponível"}
         </div>
       </button>
     );
@@ -263,7 +239,7 @@ export function CryptoAnalysisView({
         </h1>
         <p className="text-sm text-muted-foreground">
           Clique em qualquer criptomoeda ou moeda para analisar o histórico de
-          1 hora até desde sempre.
+          1 hora até o maior período disponível.
         </p>
       </div>
 
@@ -293,9 +269,9 @@ export function CryptoAnalysisView({
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <CardTitle className="text-xl">
-                {selectedCard?.name} ({selectedCard?.symbol})
+                {selectedCard ? `${selectedCard.name} (${selectedCard.symbol})` : selectedAssetId}
               </CardTitle>
-              <Badge
+              {history && <Badge
                 variant={isPositive ? "secondary" : "destructive"}
                 className="gap-1"
               >
@@ -305,38 +281,22 @@ export function CryptoAnalysisView({
                   <ArrowDownRight className="h-3.5 w-3.5" />
                 )}
                 {isPositive ? "+" : ""}
-                {history.changePct.toFixed(2)}% ({selectedTimeframe === "MAX" ? "Desde sempre" : selectedTimeframe})
-              </Badge>
+                {history.changePct.toFixed(2)}% ({selectedTimeframe === "MAX" ? "Máximo disponível" : selectedTimeframe})
+              </Badge>}
             </div>
-            <CardDescription className="flex flex-wrap items-center gap-3 text-xs sm:text-sm">
-              <span className="text-lg font-bold text-foreground">
-                {formatAxisOrTooltipPrice(displayCurrent, chartDisplayCurrency)}
-              </span>
-              {selectedCard?.kind === "CRYPTO" ? (
-                <span className="text-sm font-medium text-muted-foreground">
-                  (
-                  {chartDisplayCurrency === "USD"
-                    ? formatAxisOrTooltipPrice(
-                        history.currentPrice * usdBrlRate,
-                        "BRL",
-                      )
-                    : formatAxisOrTooltipPrice(history.currentPrice, "USD")}
-                  )
+            {history && (
+              <CardDescription className="space-y-2 text-xs sm:text-sm">
+                <span className="flex flex-wrap gap-x-3 gap-y-1">
+                  <strong className="text-lg text-foreground">{formatAxisOrTooltipPrice(history.currentPrice, chartDisplayCurrency)}</strong>
+                  <span>Máxima {formatAxisOrTooltipPrice(history.high, chartDisplayCurrency)}</span>
+                  <span>Mínima {formatAxisOrTooltipPrice(history.low, chartDisplayCurrency)}</span>
                 </span>
-              ) : null}
-              <span>
-                Máxima:{" "}
-                <strong className="text-foreground">
-                  {formatAxisOrTooltipPrice(displayHigh, chartDisplayCurrency)}
-                </strong>
-              </span>
-              <span>
-                Mínima:{" "}
-                <strong className="text-foreground">
-                  {formatAxisOrTooltipPrice(displayLow, chartDisplayCurrency)}
-                </strong>
-              </span>
-            </CardDescription>
+                <span className="block">
+                  {history.source} · {new Date(history.points[history.points.length - 1].timestamp).toLocaleString("pt-BR")}
+                  {selectedCard?.kind === "CRYPTO" ? " · Série na moeda da fonte." : ""}
+                </span>
+              </CardDescription>
+            )}
           </div>
 
           <div className="flex flex-wrap gap-1.5">
@@ -346,7 +306,6 @@ export function CryptoAnalysisView({
                 type="button"
                 size="sm"
                 variant={selectedTimeframe === tf.id ? "default" : "outline"}
-                disabled={isLoading}
                 onClick={() => void loadChart(selectedAssetId, tf.id)}
               >
                 {tf.label}
@@ -357,7 +316,7 @@ export function CryptoAnalysisView({
 
         <CardContent>
           {errorMessage ? (
-            <div className="mb-3 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
+            <div role="alert" className="mb-3 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
               {errorMessage}
             </div>
           ) : null}
@@ -409,8 +368,6 @@ export function CryptoAnalysisView({
                         | {
                             fullDate?: string;
                             value?: number;
-                            priceUsd?: number;
-                            priceBrl?: number;
                             changeFromStartPct?: number;
                           }
                         | undefined;
@@ -424,35 +381,9 @@ export function CryptoAnalysisView({
                           <div className="mb-1.5 font-semibold">
                             {point.fullDate}
                           </div>
-                          {selectedCard?.kind === "CRYPTO" ? (
-                            <div className="space-y-0.5">
-                              <div className="flex items-center justify-between gap-4">
-                                <span className="text-muted-foreground">BRL:</span>
-                                <span className="font-semibold">
-                                  {formatAxisOrTooltipPrice(
-                                    point.priceBrl ?? 0,
-                                    "BRL",
-                                  )}
-                                </span>
-                              </div>
-                              <div className="flex items-center justify-between gap-4">
-                                <span className="text-muted-foreground">USD:</span>
-                                <span className="font-semibold">
-                                  {formatAxisOrTooltipPrice(
-                                    point.priceUsd ?? 0,
-                                    "USD",
-                                  )}
-                                </span>
-                              </div>
-                            </div>
-                          ) : (
-                            <div className="font-semibold">
-                              {formatAxisOrTooltipPrice(
-                                point.value ?? 0,
-                                chartDisplayCurrency,
-                              )}
-                            </div>
-                          )}
+                          <div className="font-semibold">
+                            {formatAxisOrTooltipPrice(point.value ?? null, chartDisplayCurrency)}
+                          </div>
                           <div
                             className={cn(
                               "mt-1.5 border-t pt-1 text-[11px] font-medium",
@@ -480,7 +411,7 @@ export function CryptoAnalysisView({
               </ResponsiveContainer>
             ) : (
               <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-                Sem dados históricos disponíveis para este ativo.
+                {isLoading ? "Carregando histórico…" : "Sem dados históricos disponíveis para este ativo."}
               </div>
             )}
           </div>

@@ -15,7 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState, useTransition } from "react";
+import { useMemo, useRef, useState, useTransition } from "react";
 import { suggestAllocationTargetsAction } from "@/actions/insights";
 import {
   deleteAssetAction,
@@ -28,6 +28,7 @@ import { FixedIncomePanel } from "@/components/investments/fixed-income-panel";
 import { QuantNewsPanel } from "@/components/investments/quant-news-panel";
 import { useCurrency } from "@/components/providers/currency-provider";
 import { Badge } from "@/components/ui/badge";
+import { DetailDrawer } from "@/components/ui/detail-drawer";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -63,7 +64,8 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { ASSET_CLASS_LABELS, formatPercent } from "@/lib/format";
+import { valueAsset } from "@/lib/engines/asset-valuation";
+import { ASSET_CLASS_LABELS, formatCurrency, formatPercent } from "@/lib/format";
 import type {
   AllocationSuggestionResult,
   CryptoOpportunityRadarResult,
@@ -76,6 +78,7 @@ import type {
   AssetHistoryResponse,
   MarketOverviewCard,
 } from "@/lib/integrations/crypto-analysis";
+import type { AllMarketIndicators } from "@/lib/integrations/macro-onchain";
 import { cn } from "@/lib/utils";
 
 export interface AssetRow {
@@ -87,15 +90,17 @@ export interface AssetRow {
   quantity: number;
   averagePrice: number;
   currentPrice: number;
-  currency: "BRL" | "USD";
+  currency: string;
+  costCurrency: "BRL" | "USD" | null;
+  costKnown: boolean;
+  priceAtIso: string | null;
   isLiquid: boolean;
 }
 
 type EnrichedAssetRow = AssetRow & {
   totalNative: number;
   totalBrl: number;
-  profitBrl: number;
-  profitPct: number;
+  performance: ReturnType<typeof valueAsset>["performance"];
   weightPct: number;
 };
 
@@ -109,7 +114,9 @@ export type InvestmentsTabKey = "visao" | "renda-fixa" | "acoes" | "cripto";
 interface InvestmentsViewProps {
   initialTab?: InvestmentsTabKey;
   assets: AssetRow[];
-  checkingCashBrl: number;
+  checkingCashBrl: number | null;
+  valuationRate: number | null;
+  fixedIncomeIndicators: AllMarketIndicators | null;
   targets: AllocationTargetRow[];
   quantAnalysis?: PortfolioQuantAnalysis | null;
   newsRadar?: PortfolioNewsRadarResult | null;
@@ -130,6 +137,8 @@ export function InvestmentsView({
   initialTab = "visao",
   assets,
   checkingCashBrl,
+  valuationRate,
+  fixedIncomeIndicators,
   targets,
   quantAnalysis = null,
   newsRadar = null,
@@ -141,23 +150,19 @@ export function InvestmentsView({
   goalLinksByAssetId = {},
 }: InvestmentsViewProps) {
   const router = useRouter();
-  const { usdBrlRate, formatMoney } = useCurrency();
+  const { formatMoney, privacyMode } = useCurrency();
   const [isPending, startTransition] = useTransition();
-  const [activeTab, setActiveTab] = useState<InvestmentsTabKey>(initialTab);
-
-  useEffect(() => {
-    setActiveTab(initialTab);
-  }, [initialTab]);
+  const [isNavigating, navigate] = useTransition();
 
   // AI allocation suggestion state
   const [riskProfile, setRiskProfile] = useState<RiskProfile>("MODERADO");
-  const [goalNote, setGoalNote] = useState("");
   const [aiSuggestion, setAiSuggestion] =
     useState<AllocationSuggestionResult | null>(null);
   const [aiSuggestPending, startAiSuggestTransition] = useTransition();
   const [aiSuggestError, setAiSuggestError] = useState<string | null>(null);
 
   // Asset detail drawer state (Bottom Sheet mobile / Side Sheet desktop)
+  const assetDetailTrigger = useRef<HTMLElement | null>(null);
   const [detailAsset, setDetailAsset] = useState<EnrichedAssetRow | null>(null);
 
   // Asset dialog state
@@ -170,6 +175,8 @@ export function InvestmentsView({
   );
   const [institution, setInstitution] = useState("Inter");
   const [quantity, setQuantity] = useState("1");
+  const [costCurrency, setCostCurrency] = useState<"BRL" | "USD">("BRL");
+  const [assetNotice, setAssetNotice] = useState<string | null>(null);
   const [averagePrice, setAveragePrice] = useState("");
   const [currentPrice, setCurrentPrice] = useState("");
   const [assetCurrency, setAssetCurrency] = useState<"BRL" | "USD">("BRL");
@@ -192,44 +199,40 @@ export function InvestmentsView({
 
   const enrichedAssets = useMemo(() => {
     const withBrl = assets.map((asset) => {
-      const totalNative = asset.quantity * asset.currentPrice;
-      const costNative = asset.quantity * asset.averagePrice;
-      const totalBrl =
-        asset.currency === "USD" ? totalNative * usdBrlRate : totalNative;
-      const costBrl =
-        asset.currency === "USD" ? costNative * usdBrlRate : costNative;
-      const profitBrl = totalBrl - costBrl;
-      const profitPct = costBrl > 0 ? (profitBrl / costBrl) * 100 : 0;
-
-      return {
-        ...asset,
-        totalNative,
-        totalBrl,
-        profitBrl,
-        profitPct,
-      };
+      const value = valueAsset(asset, valuationRate);
+      return { ...asset, ...value, totalBrl: value.totalBrl ?? Number.NaN };
     });
-
-    const totalInvestedBrl = withBrl.reduce((s, a) => s + a.totalBrl, 0);
-    const totalPortfolioBrl = totalInvestedBrl + checkingCashBrl;
+    const totalInvestedBrl = withBrl.reduce((s, asset) => s + asset.totalBrl, 0);
+    const totalPortfolioBrl = totalInvestedBrl + (checkingCashBrl ?? Number.NaN);
 
     return {
       items: withBrl.map((item) => ({
         ...item,
-        weightPct:
-          totalPortfolioBrl > 0 ? (item.totalBrl / totalPortfolioBrl) * 100 : 0,
+        weightPct: totalPortfolioBrl > 0 ? (item.totalBrl / totalPortfolioBrl) * 100
+          : totalPortfolioBrl === 0 ? 0 : Number.NaN,
       })),
       totalInvestedBrl,
       totalPortfolioBrl,
     };
-  }, [assets, checkingCashBrl, usdBrlRate]);
+  }, [assets, checkingCashBrl, valuationRate]);
+  const valuationComplete = Number.isFinite(enrichedAssets.totalPortfolioBrl);
+
+  function moneyOrUnavailable(value: number, currency = "BRL") {
+    return Number.isFinite(value) ? formatMoney(value, currency) : "Indisponível";
+  }
+
+  function nativeMoney(value: number, currency: string) {
+    if (privacyMode) return "•••••";
+    if (currency !== "BRL" && currency !== "USD") return `${value.toLocaleString("pt-BR")} ${currency}`;
+    return formatCurrency(value, currency);
+  }
 
   const currentPercentageByClass = useMemo(() => {
     const totals = {} as Record<AssetClass, number>;
     for (const cls of ALL_CLASSES) {
       totals[cls] = 0;
     }
-    totals[AssetClass.CASH] = checkingCashBrl;
+    totals[AssetClass.CASH] = checkingCashBrl ?? Number.NaN;
 
     for (const item of enrichedAssets.items) {
       totals[item.assetClass] += item.totalBrl;
@@ -238,7 +241,7 @@ export function InvestmentsView({
     const total = enrichedAssets.totalPortfolioBrl;
     const pcts = {} as Record<AssetClass, number>;
     for (const cls of ALL_CLASSES) {
-      pcts[cls] = total > 0 ? (totals[cls] / total) * 100 : 0;
+      pcts[cls] = total > 0 ? (totals[cls] / total) * 100 : total === 0 ? 0 : Number.NaN;
     }
     return pcts;
   }, [enrichedAssets, checkingCashBrl]);
@@ -255,17 +258,18 @@ export function InvestmentsView({
     for (const cls of ALL_CLASSES) {
       currentByClass[cls] = 0;
     }
-    currentByClass[AssetClass.CASH] = checkingCashBrl;
+    currentByClass[AssetClass.CASH] = checkingCashBrl ?? Number.NaN;
     for (const item of enrichedAssets.items) {
-      currentByClass[item.assetClass] += item.totalBrl;
+      const reserved = (goalLinksByAssetId[item.id] ?? []).reduce((sum, link) => sum + link.allocationPct, 0);
+      currentByClass[item.assetClass] += item.totalBrl * Math.max(0, 1 - reserved / 100);
     }
 
-    const projectedPortfolioBrl =
-      enrichedAssets.totalPortfolioBrl + contributionBrl;
+    const availableBrl = Object.values(currentByClass).reduce((sum, value) => sum + value, 0);
+    const projectedPortfolioBrl = availableBrl + contributionBrl;
 
     const rawRows = ALL_CLASSES.map((cls) => {
       const currentBrl = currentByClass[cls] ?? 0;
-      const currentPct = currentPercentageByClass[cls] ?? 0;
+      const currentPct = availableBrl > 0 ? currentBrl / availableBrl * 100 : 0;
       const targetPct = Number(targetMap[cls]) || 0;
       const idealAfterBrl = (targetPct / 100) * projectedPortfolioBrl;
       const deficitBrl = Math.max(0, idealAfterBrl - currentBrl);
@@ -311,7 +315,7 @@ export function InvestmentsView({
   }, [
     checkingCashBrl,
     contributionInput,
-    currentPercentageByClass,
+    goalLinksByAssetId,
     enrichedAssets,
     targetMap,
   ]);
@@ -324,6 +328,7 @@ export function InvestmentsView({
     setInstitution("Inter");
     setQuantity("1");
     setAveragePrice("");
+    setCostCurrency("BRL");
     setCurrentPrice("");
     setAssetCurrency("BRL");
     setIsLiquid(false);
@@ -339,9 +344,10 @@ export function InvestmentsView({
     setAssetClass(asset.assetClass);
     setInstitution(asset.institution);
     setQuantity(String(asset.quantity));
-    setAveragePrice(String(asset.averagePrice));
+    setAveragePrice(asset.costKnown ? String(asset.averagePrice) : "");
+    setCostCurrency(asset.costCurrency ?? (asset.currency === "USD" ? "USD" : "BRL"));
     setCurrentPrice(String(asset.currentPrice));
-    setAssetCurrency(asset.currency);
+    setAssetCurrency(asset.currency === "USD" ? "USD" : "BRL");
     setIsLiquid(asset.isLiquid);
     setAssetError(null);
     setLookupMessage(null);
@@ -387,19 +393,21 @@ export function InvestmentsView({
 
     startTransition(async () => {
       try {
-        await upsertAssetAction({
+        const result = await upsertAssetAction({
           id: editingAssetId,
           symbol,
           name,
           assetClass,
           institution,
           quantity: Number(quantity),
-          averagePrice: Number(averagePrice),
+          averagePrice: averagePrice.trim() ? Number(averagePrice) : null,
+          costCurrency: averagePrice.trim() ? costCurrency : null,
           currentPrice: Number(currentPrice),
           currency: assetCurrency,
           isLiquid,
         });
         setAssetDialogOpen(false);
+        setAssetNotice(result.snapshotPending ? "Ativo salvo. A atualização do patrimônio está pendente." : null);
         router.refresh();
       } catch (err) {
         setAssetError(
@@ -411,8 +419,13 @@ export function InvestmentsView({
 
   function handleDeleteAsset(id: string) {
     startTransition(async () => {
-      await deleteAssetAction({ id });
-      router.refresh();
+      try {
+        const result = await deleteAssetAction({ id });
+        setAssetNotice(result.snapshotPending ? "Ativo arquivado. Atualização do patrimônio pendente." : "Ativo arquivado.");
+        router.refresh();
+      } catch {
+        setAssetNotice("Não foi possível arquivar o ativo.");
+      }
     });
   }
 
@@ -442,7 +455,6 @@ export function InvestmentsView({
       try {
         const result = await suggestAllocationTargetsAction({
           riskProfile,
-          goalNote: goalNote.trim() || undefined,
         });
         setAiSuggestion(result);
       } catch {
@@ -473,17 +485,20 @@ export function InvestmentsView({
           <div className="divide-y divide-border/60 md:hidden">
             {rows.length > 0 ? (
               rows.map((asset) => {
-                const isPositive = asset.profitBrl >= 0;
+                const isPositive = (asset.performance?.profit ?? 0) >= 0;
                 return (
                   <button
                     key={`m-${asset.id}`}
                     type="button"
-                    onClick={() => setDetailAsset(asset)}
+                    onClick={(event) => {
+                      assetDetailTrigger.current = event.currentTarget;
+                      setDetailAsset(asset);
+                    }}
                     className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition-colors duration-150 hover:bg-secondary/40 active:bg-secondary/60"
                   >
                     <div className="min-w-0 flex-1 space-y-0.5">
-                      <div className="flex items-center gap-1.5">
-                        <span className="truncate text-sm font-semibold tracking-tight">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="min-w-0 break-all text-sm font-semibold tracking-tight">
                           {asset.symbol}
                         </span>
                         <Badge
@@ -507,7 +522,7 @@ export function InvestmentsView({
                     <div className="flex shrink-0 items-center gap-2">
                       <div className="text-right">
                         <div className="text-sm font-semibold tabular-nums">
-                          {formatMoney(asset.totalBrl, "BRL")}
+                          {moneyOrUnavailable(asset.totalBrl)}
                         </div>
                         <div
                           className={cn(
@@ -515,8 +530,8 @@ export function InvestmentsView({
                             isPositive ? "text-emerald-500" : "text-rose-500",
                           )}
                         >
-                          {isPositive ? "+" : ""}
-                          {formatPercent(asset.profitPct)}
+                          {asset.performance && isPositive ? "+" : ""}
+                          {asset.performance ? formatPercent(asset.performance.returnPct) : "Sem base de custo"}
                         </div>
                       </div>
                       <ChevronRight className="h-4 w-4 text-muted-foreground/50" />
@@ -554,11 +569,22 @@ export function InvestmentsView({
               <TableBody>
                 {rows.length > 0 ? (
                   rows.map((asset) => {
-                    const isPositive = asset.profitBrl >= 0;
+                    const isPositive = (asset.performance?.profit ?? 0) >= 0;
                     return (
                       <TableRow
                         key={asset.id}
-                        onClick={() => setDetailAsset(asset)}
+                        onClick={(event) => {
+                          assetDetailTrigger.current = event.currentTarget;
+                          setDetailAsset(asset);
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.target !== event.currentTarget || (event.key !== "Enter" && event.key !== " ")) return;
+                          event.preventDefault();
+                          assetDetailTrigger.current = event.currentTarget;
+                          setDetailAsset(asset);
+                        }}
+                        aria-label={`Detalhes de ${asset.symbol}`}
+                        tabIndex={0}
                         className="cursor-pointer transition-colors duration-150 hover:bg-secondary/40"
                       >
                         <TableCell className="max-w-[165px] px-2.5 sm:max-w-[205px]">
@@ -596,13 +622,13 @@ export function InvestmentsView({
                           })}
                         </TableCell>
                         <TableCell className="hidden px-2.5 text-right text-sm tabular-nums md:table-cell">
-                          {formatMoney(asset.averagePrice, asset.currency)}
+                          {asset.costKnown && asset.costCurrency ? nativeMoney(asset.averagePrice, asset.costCurrency) : "Indisponível"}
                         </TableCell>
                         <TableCell className="px-2.5 text-right text-sm tabular-nums">
-                          {formatMoney(asset.currentPrice, asset.currency)}
+                          {asset.currentPrice > 0 ? nativeMoney(asset.currentPrice, asset.currency) : "Indisponível"}
                         </TableCell>
                         <TableCell className="px-2.5 text-right font-semibold tabular-nums">
-                          {formatMoney(asset.totalBrl, "BRL")}
+                          {moneyOrUnavailable(asset.totalBrl)}
                         </TableCell>
                         <TableCell
                           className={cn(
@@ -611,16 +637,16 @@ export function InvestmentsView({
                           )}
                         >
                           <div>
-                            {isPositive ? "+" : ""}
-                            {formatMoney(asset.profitBrl, "BRL")}
+                            {asset.performance && isPositive ? "+" : ""}
+                            {asset.performance ? nativeMoney(asset.performance.profit, asset.performance.currency) : "—"}
                           </div>
                           <div className="text-xs">
-                            {isPositive ? "+" : ""}
-                            {formatPercent(asset.profitPct)}
+                            {asset.performance && isPositive ? "+" : ""}
+                            {asset.performance ? formatPercent(asset.performance.returnPct) : "Sem base de custo"}
                           </div>
                         </TableCell>
                         <TableCell className="px-2.5 text-right text-sm tabular-nums">
-                          {formatPercent(asset.weightPct)}
+                          {Number.isFinite(asset.weightPct) ? formatPercent(asset.weightPct) : "—"}
                         </TableCell>
                         <TableCell
                           className="px-2.5 text-right"
@@ -642,7 +668,7 @@ export function InvestmentsView({
                               variant="ghost"
                               disabled={isPending}
                               onClick={() => handleDeleteAsset(asset.id)}
-                              aria-label="Excluir ativo"
+                              aria-label="Arquivar ativo"
                             >
                               <Trash2 className="h-3.5 w-3.5 text-destructive" />
                             </Button>
@@ -675,8 +701,8 @@ export function InvestmentsView({
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Carteira</h1>
           <p className="text-sm text-muted-foreground tabular-nums">
-            Investido: {formatMoney(enrichedAssets.totalInvestedBrl)} •
-            Patrimônio com caixa: {formatMoney(enrichedAssets.totalPortfolioBrl)}
+            Posições: {moneyOrUnavailable(enrichedAssets.totalInvestedBrl)} •
+            Ativos brutos com caixa pessoal: {moneyOrUnavailable(enrichedAssets.totalPortfolioBrl)}
           </p>
         </div>
 
@@ -686,10 +712,14 @@ export function InvestmentsView({
         </Button>
       </div>
 
+      {assetNotice && <p role="status" className="text-sm text-muted-foreground">{assetNotice}</p>}
+      {!valuationComplete && <p role="status" className="text-sm text-muted-foreground">A avaliação em reais depende de cotações válidas para todos os ativos e moedas.</p>}
+      {isNavigating && <p role="status" className="text-sm text-muted-foreground">Carregando aba…</p>}
+
       {/* Unified 4-Tab Workspace */}
       <Tabs
-        value={activeTab}
-        onValueChange={(v) => setActiveTab(v as InvestmentsTabKey)}
+        value={initialTab}
+        onValueChange={(tab) => navigate(() => router.replace(`/investimentos?tab=${tab}`, { scroll: false }))}
         className="space-y-6"
       >
         <TabsList className="grid h-auto w-full grid-cols-2 gap-1 sm:inline-flex sm:w-fit">
@@ -722,7 +752,7 @@ export function InvestmentsView({
                 </CardTitle>
                 <CardDescription>
                   Calcula onde alocar o novo aporte em BRL para aproximar sua
-                  carteira das metas sem precisar vender posições nem pagar IR.
+                  carteira disponível das metas de alocação. As parcelas já vinculadas a objetivos ficam reservadas.
                 </CardDescription>
               </div>
               <div className="w-full space-y-1 sm:w-52">
@@ -733,6 +763,7 @@ export function InvestmentsView({
                   type="number"
                   min={0}
                   step={100}
+                  aria-label="Valor do aporte em reais"
                   value={contributionInput}
                   onChange={(e) => setContributionInput(e.target.value)}
                   className="text-base tabular-nums sm:text-sm"
@@ -749,7 +780,8 @@ export function InvestmentsView({
               ) : null}
 
               <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
-                {contributionPlan.rows.map((row) => {
+                {!valuationComplete && <p className="text-sm text-muted-foreground">Simulação indisponível sem avaliação completa da carteira.</p>}
+                {valuationComplete && contributionPlan.rows.map((row) => {
                   const hasContribution = row.suggestedBrl >= 1;
                   return (
                     <div
@@ -793,12 +825,13 @@ export function InvestmentsView({
             </CardContent>
           </Card>
 
-          <QuantNewsPanel
+          {!quantAnalysis && <Button type="button" variant="outline" onClick={() => navigate(() => router.replace("/investimentos?tab=visao&analise=risco", { scroll: false }))} disabled={isNavigating}>Calcular risco da carteira</Button>}
+          {quantAnalysis && <QuantNewsPanel
             quantAnalysis={quantAnalysis}
             newsRadar={newsRadar}
             opportunityRadar={opportunityRadar}
             mode="risk_only"
-          />
+          />}
 
           {/* AI Allocation Advisor Card */}
           <Card className="border-gold/30 bg-gold/5">
@@ -837,18 +870,6 @@ export function InvestmentsView({
                       <SelectItem value="ARROJADO">Arrojado</SelectItem>
                     </SelectContent>
                   </Select>
-                </div>
-
-                <div className="flex-1 space-y-1">
-                  <label className="text-xs font-medium">
-                    Objetivo (opcional)
-                  </label>
-                  <Input
-                    value={goalNote}
-                    onChange={(e) => setGoalNote(e.target.value)}
-                    placeholder="Ex.: equilibrar renda fixa no Brasil com dólar e BTC..."
-                    maxLength={200}
-                  />
                 </div>
 
                 <Button
@@ -953,7 +974,7 @@ export function InvestmentsView({
                         </span>
                         <div className="flex items-center gap-2 text-xs">
                           <span className="text-muted-foreground">
-                            Atual: {currentPct.toFixed(1)}%
+                            Atual: {valuationComplete ? `${currentPct.toFixed(1)}%` : "—"}
                           </span>
                           <span
                             className={cn(
@@ -965,8 +986,7 @@ export function InvestmentsView({
                                   : "text-emerald-600",
                             )}
                           >
-                            ({diff >= 0 ? "+" : ""}
-                            {diff.toFixed(1)}%)
+                            {valuationComplete ? `(${diff >= 0 ? "+" : ""}${diff.toFixed(1)}%)` : null}
                           </span>
                         </div>
                       </div>
@@ -1002,7 +1022,7 @@ export function InvestmentsView({
                       </div>
 
                       <Progress
-                        value={Math.min(100, currentPct)}
+                        value={valuationComplete ? Math.min(100, currentPct) : 0}
                         className="h-1.5"
                       />
                     </div>
@@ -1026,7 +1046,7 @@ export function InvestmentsView({
 
         <TabsContent value="renda-fixa" className="space-y-6">
           {renderAssetsTable([AssetClass.FIXED_INCOME])}
-          <FixedIncomePanel indicators={quantAnalysis?.indicators ?? null} />
+          <FixedIncomePanel indicators={fixedIncomeIndicators} />
         </TabsContent>
 
         <TabsContent value="acoes" className="space-y-6">
@@ -1045,31 +1065,22 @@ export function InvestmentsView({
 
         <TabsContent value="cripto" className="space-y-6">
           {renderAssetsTable([AssetClass.CRYPTO])}
-          {cryptoInitialHistory ? (
-            <CryptoAnalysisView
-              initialCards={cryptoCards}
-              initialHistory={cryptoInitialHistory}
-              indicators={quantAnalysis?.indicators ?? null}
-              cryptoQuant={quantAnalysis?.cryptoQuant ?? null}
-              cryptoScores={quantAnalysis?.cryptoScores ?? []}
-              weightedCryptoScore={quantAnalysis?.weightedCryptoScore ?? null}
-              cryptoNewsRadar={cryptoNewsRadar}
-              cryptoOpportunityRadar={cryptoOpportunityRadar}
-            />
-          ) : (
-            <Card>
-              <CardContent className="py-8 text-center text-sm text-muted-foreground">
-                Dados de mercado cripto indisponíveis no momento. Recarregue a
-                página para tentar novamente.
-              </CardContent>
-            </Card>
-          )}
+          <CryptoAnalysisView
+            initialCards={cryptoCards}
+            initialHistory={cryptoInitialHistory}
+            indicators={quantAnalysis?.indicators ?? null}
+            cryptoQuant={quantAnalysis?.cryptoQuant ?? null}
+            cryptoScores={quantAnalysis?.cryptoScores ?? []}
+            weightedCryptoScore={quantAnalysis?.weightedCryptoScore ?? null}
+            cryptoNewsRadar={cryptoNewsRadar}
+            cryptoOpportunityRadar={cryptoOpportunityRadar}
+          />
         </TabsContent>
       </Tabs>
 
       {/* Asset Modal */}
       <Dialog open={assetDialogOpen} onOpenChange={setAssetDialogOpen}>
-        <DialogContent>
+        <DialogContent className="max-h-[90dvh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>
               {editingAssetId ? "Editar Ativo" : "Adicionar Novo Ativo"}
@@ -1199,14 +1210,15 @@ export function InvestmentsView({
                 />
               </div>
               <div className="space-y-1">
-                <label className="text-xs font-medium">Preço Médio</label>
+                <label className="text-xs font-medium" htmlFor="asset-average-price">Custo unitário (opcional)</label>
                 <Input
                   type="number"
                   step="0.0001"
                   min="0"
+                  id="asset-average-price"
                   value={averagePrice}
+                  placeholder="Desconhecido"
                   onChange={(e) => setAveragePrice(e.target.value)}
-                  required
                 />
               </div>
               <div className="space-y-1">
@@ -1222,6 +1234,15 @@ export function InvestmentsView({
               </div>
             </div>
 
+            {averagePrice.trim() && (
+              <label className="flex flex-wrap items-center gap-2 text-sm">
+                Moeda do custo
+                <select className="h-9 rounded-md border border-input bg-background px-2" value={costCurrency} onChange={(event) => setCostCurrency(event.target.value as "BRL" | "USD")}>
+                  <option value="BRL">BRL</option>
+                  <option value="USD">USD</option>
+                </select>
+              </label>
+            )}
             <label className="flex items-center gap-2 text-xs text-muted-foreground">
               <input
                 type="checkbox"
@@ -1250,20 +1271,8 @@ export function InvestmentsView({
 
       {/* Asset Detail Drawer — Bottom Sheet (Mobile) / Side Sheet (Desktop) */}
       {detailAsset ? (
-        <div
-          className="fixed inset-0 z-50 flex items-end justify-end bg-black/60 backdrop-blur-[2px] lg:items-stretch"
-          onClick={() => setDetailAsset(null)}
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Detalhes do ativo ${detailAsset.symbol}`}
-        >
-          <div
-            className="flex max-h-[88dvh] w-full flex-col overflow-y-auto rounded-t-2xl border-t border-border bg-card p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl lg:max-h-none lg:max-w-md lg:rounded-none lg:border-l lg:border-t-0 lg:p-6"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* Mobile Drag Handle */}
-            <div className="mx-auto mb-4 h-1 w-10 rounded-full bg-border lg:hidden" />
-
+        <DetailDrawer title={`Detalhes do ativo ${detailAsset.symbol}`} onClose={() => setDetailAsset(null)}
+          restoreFocus={() => assetDetailTrigger.current?.focus()}>
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0 space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
@@ -1303,21 +1312,19 @@ export function InvestmentsView({
                 Posição Atual
               </p>
               <div className="mt-1 text-2xl font-semibold tracking-tight tabular-nums">
-                {formatMoney(detailAsset.totalBrl, "BRL")}
+                {moneyOrUnavailable(detailAsset.totalBrl)}
               </div>
-              <div
-                className={cn(
-                  "mt-1 text-xs font-medium tabular-nums",
-                  detailAsset.profitBrl >= 0
-                    ? "text-emerald-500"
-                    : "text-rose-500",
-                )}
-              >
-                {detailAsset.profitBrl >= 0 ? "+" : ""}
-                {formatMoney(detailAsset.profitBrl, "BRL")} (
-                {detailAsset.profitBrl >= 0 ? "+" : ""}
-                {formatPercent(detailAsset.profitPct)}) de resultado
-              </div>
+              <p className="mt-1 text-xs text-muted-foreground">
+                {detailAsset.performance
+                  ? `${nativeMoney(detailAsset.performance.profit, detailAsset.performance.currency)} (${formatPercent(detailAsset.performance.returnPct)}) de resultado`
+                  : "Resultado indisponível sem custo ou câmbio compatível."}
+              </p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                {detailAsset.priceAtIso
+                  ? `Preço atualizado em ${new Date(detailAsset.priceAtIso).toLocaleDateString("pt-BR", { timeZone: "UTC" })}`
+                  : "Data da cotação indisponível"}
+              </p>
+
             </div>
 
             {/* Metadata Grid */}
@@ -1335,7 +1342,7 @@ export function InvestmentsView({
                   Peso na Carteira
                 </div>
                 <div className="mt-0.5 font-medium tabular-nums">
-                  {formatPercent(detailAsset.weightPct)}
+                  {Number.isFinite(detailAsset.weightPct) ? formatPercent(detailAsset.weightPct) : "—"}
                 </div>
               </div>
               <div className="rounded-lg border border-border/60 p-3">
@@ -1359,7 +1366,7 @@ export function InvestmentsView({
                   Preço Médio
                 </div>
                 <div className="mt-0.5 font-medium tabular-nums">
-                  {formatMoney(detailAsset.averagePrice, detailAsset.currency)}
+                  {detailAsset.costKnown && detailAsset.costCurrency ? nativeMoney(detailAsset.averagePrice, detailAsset.costCurrency) : "Indisponível"}
                 </div>
               </div>
               <div className="rounded-lg border border-border/60 p-3">
@@ -1367,7 +1374,7 @@ export function InvestmentsView({
                   Preço Atual
                 </div>
                 <div className="mt-0.5 font-medium tabular-nums">
-                  {formatMoney(detailAsset.currentPrice, detailAsset.currency)}
+                  {detailAsset.currentPrice > 0 ? nativeMoney(detailAsset.currentPrice, detailAsset.currency) : "Indisponível"}
                 </div>
               </div>
             </div>
@@ -1414,11 +1421,10 @@ export function InvestmentsView({
                 }}
               >
                 <Trash2 className="mr-2 h-4 w-4" />
-                Excluir
+                Arquivar
               </Button>
             </div>
-          </div>
-        </div>
+        </DetailDrawer>
       ) : null}
     </div>
   );

@@ -135,12 +135,8 @@ export function QuantNewsPanel({
             Motor Quantitativo — Volatilidade & Índice de Sharpe
           </CardTitle>
           <CardDescription>
-            Retorno e volatilidade anualizados sobre os últimos ~140 dias úteis
-            com taxa livre de risco Selic (
-            {quantAnalysis
-              ? `${quantAnalysis.riskFreeRateAnnualPct.toFixed(2)}% a.a.`
-              : "10,50% a.a."}
-            ).
+            Séries ajustadas do Yahoo Finance em BRL, alinhadas por data, com pesos atuais constantes e 252 pregões por ano. A métrica consolidada exige cobertura integral e ao menos 30 retornos comuns.
+
           </CardDescription>
         </CardHeader>
 
@@ -175,11 +171,17 @@ export function QuantNewsPanel({
                     Taxa Livre de Risco (Selic)
                   </div>
                   <div className="mt-1 text-xl font-bold">
-                    {quantAnalysis.riskFreeRateAnnualPct.toFixed(2)}% a.a.
+                    {quantAnalysis.riskFreeRateAnnualPct === null ? "N/D" : `${quantAnalysis.riskFreeRateAnnualPct.toFixed(2)}% a.a.`}
                   </div>
                 </div>
               </div>
 
+              <p className="text-xs text-muted-foreground">
+                Cobertura de posições: {quantAnalysis.riskCoveragePct === null ? "indeterminada" : formatMetric(quantAnalysis.riskCoveragePct, "%")}.
+                {" "}{quantAnalysis.riskObservationCount} retornos em comum
+                {quantAnalysis.riskPeriod ? ` de ${quantAnalysis.riskPeriod.first} a ${quantAnalysis.riskPeriod.last}` : ""}.
+                {quantAnalysis.indicators?.macro.referenceDate ? ` Referência Selic: ${quantAnalysis.indicators.macro.referenceDate}.` : ""}
+              </p>
               {quantAnalysis.assetRiskMetrics.length > 0 ? (
                 <div className="overflow-x-auto">
                   <Table>
@@ -262,8 +264,8 @@ export function QuantNewsPanel({
           {quantAnalysis?.weightedFundamentalScore !== null &&
           quantAnalysis?.weightedFundamentalScore !== undefined ? (
             <Badge variant="secondary" className="w-fit">
-              Nota Ponderada da Carteira:{" "}
-              {quantAnalysis.weightedFundamentalScore.toFixed(1)}/100
+              Nota ponderada das posições avaliadas:{" "}
+              {quantAnalysis.weightedFundamentalScore.toFixed(1)}/100 • {quantAnalysis.fundamentalCoveragePct?.toFixed(1)}% coberto
             </Badge>
           ) : null}
         </CardHeader>
@@ -365,7 +367,8 @@ export function QuantNewsPanel({
                         <TableCell className="min-w-[180px] max-w-[260px] whitespace-normal text-xs leading-relaxed text-muted-foreground">
                           {score.highlights.length > 0
                             ? score.highlights.join(" • ")
-                            : `Dados parciais (${score.availableMetricsCount}/6 métricas)`}
+                            : "Sem destaque"}
+                          <p>Cobertura: {score.availableMetricsCount}/{score.expectedMetricsCount} métricas</p>
                         </TableCell>
                       </TableRow>
                     );

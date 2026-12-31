@@ -787,3 +787,19 @@ export async function getAllMarketIndicators(options?: {
     updatedAt: new Date().toISOString(),
   };
 }
+
+/** Loads only data used by the fixed-income simulator and goal scenarios. */
+export async function getMacroMarketIndicators(): Promise<AllMarketIndicators> {
+  const [macro, tesouroDireto, usTreasury] = await Promise.all([
+    readOrComputeCached("MACRO:BCB:V2", macroSchema, false, fetchBcbMacroLive),
+    readOrComputeCached("MACRO:TESOURO_DIRETO:V2", tesouroCacheSchema, false, fetchTesouroDiretoLive),
+    readOrComputeCached("MACRO:US_TREASURY", usTreasuryCacheSchema, false, fetchUsTreasuryLive),
+  ]);
+  return {
+    macro, tesouroDireto, usTreasury,
+    mayer: { available: false, btcPriceUsd: 0, sma200Usd: 0, mayerMultiple: 0, zone: "NEUTRAL", source: "none" },
+    fearAndGreed: { available: false, value: 0, classification: "", updatedAt: null },
+    onChain: { available: false, mvrv: null, nupl: null, signal: "UNAVAILABLE" },
+    updatedAt: new Date().toISOString(),
+  };
+}
