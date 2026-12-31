@@ -1,29 +1,24 @@
-import { AccountType, AssetClass, TransactionType } from "@prisma/client";
+import { AccountType, TransactionType } from "@prisma/client";
 import { redirect } from "next/navigation";
 import type { CfoInsightCardData } from "@/components/dashboard/cfo-insights-section";
 import { DashboardView } from "@/components/dashboard/dashboard-view";
 import {
-  SILENT_LEAKS_CACHE_KEY,
+  SILENT_LEAKS_CACHE_KEY, cfoInsightIsCurrent, silentLeakAuditIsCurrent,
   type MonthlyCfoMetrics,
   type SilentLeakAuditResult,
 } from "@/lib/ai/insights";
 import { requireAuthorizedUser, UnauthorizedError } from "@/lib/auth-guard";
 import { generateRecommendations } from "@/lib/engines/advisor";
-import { toNumber } from "@/lib/engines/classifier";
-import { evaluateGoalsOverview } from "@/lib/engines/goals";
+import { inBrl, money, monthKey, monthStart, toNumber } from "@/lib/money";
+import { personalLedger, currentRate, rateReference } from "@/lib/ledger";
+import { computeNetWorthBreakdown } from "@/lib/engines/snapshot";
+import { SourceSummary } from "@/components/dashboard/source-summary";
+import { loadGoalsOverview } from "@/lib/goals-query";
 import { ASSET_CLASS_LABELS } from "@/lib/format";
-import { getAllMarketIndicators } from "@/lib/integrations/macro-onchain";
+import { getMacroMarketIndicators } from "@/lib/integrations/macro-onchain";
 import { prisma } from "@/lib/prisma";
 
 export const dynamic = "force-dynamic";
-
-function convertValueToBrl(
-  amount: number,
-  currency: string,
-  usdBrlRate: number,
-): number {
-  return currency.toUpperCase() === "USD" ? amount * usdBrlRate : amount;
-}
 
 export default async function DashboardHomePage() {
   try {
@@ -35,124 +30,52 @@ export default async function DashboardHomePage() {
     throw error;
   }
 
-  const [
-    accounts,
-    assets,
-    allocationTargets,
-    budgetLimits,
-    transactions,
-    snapshots,
-    latestMonthlyInsight,
-    cachedLeakAudit,
-    indicators,
-    rawGoals,
-  ] = await Promise.all([
+  const now = new Date();
+  const [accounts, assets, allocationTargets, budgetLimits, flow, snapshots,
+    latestMonthlyInsight, cachedLeakAudit, indicators, rate, reference] = await Promise.all([
     prisma.account.findMany(),
-    prisma.asset.findMany(),
+    prisma.asset.findMany({where:{closedAt:null, quantity:{gt:0}}, include:{goalLinks:true}}),
     prisma.allocationTarget.findMany(),
     prisma.budgetLimit.findMany(),
-    prisma.transaction.findMany({ orderBy: { date: "asc" } }),
-    prisma.netWorthSnapshot.findMany({ orderBy: { date: "asc" }, take: 90 }),
-    prisma.monthlyInsight.findFirst({ orderBy: { monthKey: "desc" } }),
-    prisma.marketIndicatorCache.findUnique({
-      where: { key: SILENT_LEAKS_CACHE_KEY },
-    }),
-    getAllMarketIndicators().catch(() => null),
-    prisma.financialGoal
-      .findMany({
-        include: {
-          assetLinks: {
-            include: { asset: true },
-          },
-        },
-        orderBy: { targetDate: "asc" },
-      })
-      .catch(() => []),
+    personalLedger(monthStart(now,-5), monthStart(now,1)),
+    prisma.netWorthSnapshot.findMany({where:{quality:"NET",date:{lte:now}}, orderBy:{date:"desc"}, take:90}),
+    prisma.monthlyInsight.findFirst({orderBy:{monthKey:"desc"}}),
+    prisma.marketIndicatorCache.findUnique({where:{key:SILENT_LEAKS_CACHE_KEY}}),
+    getMacroMarketIndicators().catch(()=>null),
+    currentRate(), rateReference(),
   ]);
-
-  const usdBrlRate =
-    snapshots.length > 0
-      ? toNumber(snapshots[snapshots.length - 1].usdBrlRate)
-      : 5.7;
-
+  const [cfoValid, leakValid, { overview: goalsOverview }] = await Promise.all([
+    latestMonthlyInsight && cfoInsightIsCurrent(latestMonthlyInsight.monthKey,latestMonthlyInsight.summaryJson),
+    cachedLeakAudit && silentLeakAuditIsCurrent(cachedLeakAudit.payloadJson),
+    loadGoalsOverview(indicators,now),
+  ]);
+  const worth = computeNetWorthBreakdown(accounts,assets,rate);
+  const portfolio = computeNetWorthBreakdown([],assets,rate);
+  const transactions = flow.rows.map(tx=>({...tx, date:tx.effectiveDate, amount:tx.amountBrl}));
   const advisorOutput = generateRecommendations({
-    accounts,
-    assets,
-    allocationTargets,
-    budgetLimits,
-    transactions,
-    usdBrlRate,
-    indicators,
+    accounts:accounts.filter(a=>a.ownership==="PERSONAL"), assets, allocationTargets, budgetLimits,
+    transactions, usdBrlRate:rate ?? Number.NaN, indicators, obligationsBrl:worth.liabilitiesBrl,
+    incomplete: !worth.complete || flow.pending>0,
+    committedBrl: assets.reduce((sum,a)=> sum + (a.isLiquid ? (inBrl(a.quantity.mul(a.currentPrice),a.currency,rate) ?? 0)
+      * a.goalLinks.reduce((pct,l)=>pct+toNumber(l.allocationPct),0)/100 : 0),0),
   });
-
-  const checkingBalanceBrl = advisorOutput.checkingTotalBrl;
-
-  const investedTotalBrl = assets.reduce((sum, asset) => {
-    const val = toNumber(asset.quantity) * toNumber(asset.currentPrice);
-    return sum + Math.max(0, convertValueToBrl(val, asset.currency, usdBrlRate));
-  }, 0);
-
-  const totalNetWorthBrl = checkingBalanceBrl + investedTotalBrl;
-
-  // Current UTC month income & expenses (excluding internal transfers)
-  const now = new Date();
-  const currentYear = now.getUTCFullYear();
-  const currentMonth = now.getUTCMonth();
-
-  let monthlyIncomeBrl = 0;
-  let monthlyExpenseBrl = 0;
-
-  const cashflowByMonth = new Map<
-    string,
-    { label: string; incomeBrl: number; expenseBrl: number }
-  >();
-
-  const INTERNAL_CATEGORIES = new Set([
-    "Transferência Interna",
-    "Pagamento de Fatura",
-    "Same person transfer",
-  ]);
-
-  for (const tx of transactions) {
-    if (tx.isInternalTransfer || INTERNAL_CATEGORIES.has(tx.category)) {
-      continue;
-    }
-
-    const absAmount = Math.abs(toNumber(tx.amount));
-    const txYear = tx.date.getUTCFullYear();
-    const txMonth = tx.date.getUTCMonth();
-
-    if (txYear === currentYear && txMonth === currentMonth) {
-      if (tx.type === TransactionType.INCOME) {
-        monthlyIncomeBrl += absAmount;
-      } else {
-        monthlyExpenseBrl += absAmount;
-      }
-    }
-
-    const monthKey = `${txYear}-${String(txMonth + 1).padStart(2, "0")}`;
-    const existing = cashflowByMonth.get(monthKey) ?? {
-      label: tx.date.toLocaleDateString("pt-BR", {
-        timeZone: "UTC",
-        month: "short",
-        year: "2-digit",
-      }),
-      incomeBrl: 0,
-      expenseBrl: 0,
+  const checkingBalanceBrl = worth.checkingBrl;
+  const investedTotalBrl = portfolio.grossBrl;
+  const totalNetWorthBrl = worth.totalBrl;
+  const cashflowByMonth = new Map<string,{label:string;incomeBrl:number;expenseBrl:number}>();
+  for(const tx of transactions){
+    const row = cashflowByMonth.get(tx.period) ?? {
+      label: tx.date.toLocaleDateString("pt-BR",{timeZone:"UTC",month:"short",year:"2-digit"}),
+      incomeBrl:0,expenseBrl:0,
     };
-
-    if (tx.type === TransactionType.INCOME) {
-      existing.incomeBrl += absAmount;
-    } else {
-      existing.expenseBrl += absAmount;
-    }
-    cashflowByMonth.set(monthKey, existing);
+    const key = tx.type === TransactionType.INCOME ? "incomeBrl" : "expenseBrl";
+    row[key] = money(row[key]+tx.amountBrl);
+    cashflowByMonth.set(tx.period,row);
   }
-
-  const savingsRatePct =
-    monthlyIncomeBrl > 0
-      ? ((monthlyIncomeBrl - monthlyExpenseBrl) / monthlyIncomeBrl) * 100
-      : 0;
+  const month = monthKey(now);
+  const monthlyIncomeBrl = cashflowByMonth.get(month)?.incomeBrl ?? 0;
+  const monthlyExpenseBrl = cashflowByMonth.get(month)?.expenseBrl ?? 0;
+  const savingsRatePct = monthlyIncomeBrl && !flow.pending ? 100*(monthlyIncomeBrl-monthlyExpenseBrl)/monthlyIncomeBrl : null;
 
   const allocationByClass = advisorOutput.allocationBreakdown.map((item) => ({
     name: ASSET_CLASS_LABELS[item.assetClass],
@@ -163,11 +86,12 @@ export default async function DashboardHomePage() {
   const currencyTotals = new Map<string, number>();
 
   for (const acc of accounts) {
-    if (acc.type !== AccountType.CHECKING) {
+    if (acc.ownership !== "PERSONAL" || acc.type !== AccountType.CHECKING) {
       continue;
     }
     const bal = Math.max(0, toNumber(acc.balance));
-    const valBrl = convertValueToBrl(bal, acc.currency, usdBrlRate);
+    const valBrl = inBrl(bal, acc.currency, rate);
+    if (valBrl === null) continue;
     institutionTotals.set(
       acc.institution,
       (institutionTotals.get(acc.institution) ?? 0) + valBrl,
@@ -177,11 +101,8 @@ export default async function DashboardHomePage() {
   }
 
   for (const asset of assets) {
-    if (asset.assetClass === AssetClass.CASH) {
-      // Avoid double counting if CASH is represented as an asset separately
-    }
-    const raw = toNumber(asset.quantity) * toNumber(asset.currentPrice);
-    const valBrl = Math.max(0, convertValueToBrl(raw, asset.currency, usdBrlRate));
+    const valBrl = inBrl(asset.quantity.mul(asset.currentPrice), asset.currency,rate);
+    if (valBrl === null) continue;
     institutionTotals.set(
       asset.institution,
       (institutionTotals.get(asset.institution) ?? 0) + valBrl,
@@ -207,12 +128,13 @@ export default async function DashboardHomePage() {
       expenseBrl: val.expenseBrl,
     }));
 
-  const serializedAccounts = accounts.map((acc) => ({
+  const serializedAccounts = accounts.filter(a=>["USD","BRL"].includes(a.currency)).map((acc) => ({
     id: acc.id,
     name: acc.name,
     institution: acc.institution,
     type: acc.type,
     balance: toNumber(acc.balance),
+    observedAt: acc.balanceObservedAt?.toISOString() ?? null,
     currency: acc.currency.toUpperCase() === "USD" ? ("USD" as const) : ("BRL" as const),
     sourceLabel: acc.externalId?.startsWith("pluggy-acc-")
       ? ("Open Finance" as const)
@@ -221,7 +143,7 @@ export default async function DashboardHomePage() {
         : ("Manual" as const),
   }));
 
-  const serializedCfoInsight: CfoInsightCardData | null = latestMonthlyInsight
+  const serializedCfoInsight: CfoInsightCardData | null = latestMonthlyInsight && cfoValid
     ? {
         id: latestMonthlyInsight.id,
         monthKey: latestMonthlyInsight.monthKey,
@@ -236,48 +158,9 @@ export default async function DashboardHomePage() {
       }
     : null;
 
-  const serializedLeakAudit: SilentLeakAuditResult | null = cachedLeakAudit
+  const serializedLeakAudit: SilentLeakAuditResult | null = cachedLeakAudit && leakValid
     ? (cachedLeakAudit.payloadJson as unknown as SilentLeakAuditResult)
     : null;
-
-  const goalsOverview = evaluateGoalsOverview({
-    goals: rawGoals.map((goal) => ({
-      id: goal.id,
-      name: goal.name,
-      category: goal.category,
-      targetAmount: toNumber(goal.targetAmount),
-      downPaymentPct:
-        goal.downPaymentPct !== null ? toNumber(goal.downPaymentPct) : null,
-      manualSavedAmount: toNumber(goal.manualSavedAmount),
-      monthlyContributionPlan:
-        goal.monthlyContributionPlan !== null
-          ? toNumber(goal.monthlyContributionPlan)
-          : null,
-      currency: goal.currency.toUpperCase() === "USD" ? "USD" : "BRL",
-      targetDateIso: goal.targetDate.toISOString(),
-      adjustForInflation: goal.adjustForInflation,
-      notes: goal.notes,
-      assetLinks: goal.assetLinks.map((link) => ({
-        id: link.id,
-        assetId: link.assetId,
-        symbol: link.asset.symbol,
-        name: link.asset.name,
-        assetClass: link.asset.assetClass,
-        institution: link.asset.institution,
-        currency: link.asset.currency.toUpperCase() === "USD" ? "USD" : "BRL",
-        totalValueNative: Math.max(
-          0,
-          toNumber(link.asset.quantity) * toNumber(link.asset.currentPrice),
-        ),
-        allocationPct: toNumber(link.allocationPct),
-      })),
-    })),
-    totalPortfolioBrl: totalNetWorthBrl,
-    estimatedMonthlySurplusBrl: Math.max(0, monthlyIncomeBrl - monthlyExpenseBrl),
-    usdBrlRate,
-    indicators,
-    now,
-  });
 
   const goalsPreview = {
     totalCount: goalsOverview.goals.length,
@@ -297,8 +180,11 @@ export default async function DashboardHomePage() {
   };
 
   return (
+    <div className="space-y-5">
+    <SourceSummary pending={flow.pending} stale={Boolean(latestMonthlyInsight && !cfoValid || cachedLeakAudit && !leakValid)} reference={rate ? reference : null} />
     <DashboardView
       kpis={{
+        month, complete:worth.complete, grossBrl:worth.grossBrl, liabilitiesBrl:worth.liabilitiesBrl,
         totalNetWorthBrl,
         checkingBalanceBrl,
         investedTotalBrl,
@@ -308,20 +194,21 @@ export default async function DashboardHomePage() {
       }}
       accounts={serializedAccounts}
       emergencyFund={advisorOutput.emergencyFund}
-      allocationByClass={allocationByClass}
-      allocationByInstitution={allocationByInstitution}
-      allocationByCurrency={allocationByCurrency}
-      snapshots={snapshots.map((snap) => ({
+      allocationByClass={worth.complete ? allocationByClass : []}
+      allocationByInstitution={worth.complete ? allocationByInstitution : []}
+      allocationByCurrency={worth.complete ? allocationByCurrency : []}
+      snapshots={snapshots.reverse().map((snap) => ({
         dateIso: snap.date.toISOString(),
         totalBrl: toNumber(snap.totalBrl),
-        totalUsd: toNumber(snap.totalUsd),
+        totalUsd: snap.totalUsd === null ? null : toNumber(snap.totalUsd),
       }))}
       monthlyCashflow={monthlyCashflow}
       recommendations={advisorOutput.recommendations}
       cfoInsight={serializedCfoInsight}
       silentLeakAudit={serializedLeakAudit}
       indicators={indicators}
-      goalsPreview={goalsPreview}
+      goalsPreview={goalsOverview.ratesMissing ? null : goalsPreview}
     />
+    </div>
   );
 }

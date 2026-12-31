@@ -1,66 +1,25 @@
-import { redirect } from "next/navigation";
 import { TransactionsView } from "@/components/transactions/transactions-view";
-import { requireAuthorizedUser, UnauthorizedError } from "@/lib/auth-guard";
-import { toNumber } from "@/lib/engines/classifier";
+import { requireAuthorizedUser } from "@/lib/auth-guard";
 import { prisma } from "@/lib/prisma";
+import { PAGE_SIZE, statementQuery, statementRow, statementSchema } from "@/lib/statement";
 
 export const dynamic = "force-dynamic";
 
-export default async function TransactionsPage() {
-  try {
-    await requireAuthorizedUser();
-  } catch (error) {
-    if (error instanceof UnauthorizedError) {
-      redirect("/login");
-    }
-    throw error;
-  }
-
-  const [accounts, transactions] = await Promise.all([
-    prisma.account.findMany({
-      orderBy: [{ institution: "asc" }, { name: "asc" }],
-    }),
-    prisma.transaction.findMany({
-      include: {
-        account: {
-          select: {
-            name: true,
-            institution: true,
-            type: true,
-            currency: true,
-          },
-        },
-      },
-      orderBy: { date: "desc" },
-    }),
+export default async function TransactionsPage({searchParams}:{searchParams:Promise<Record<string,string|string[]|undefined>>}) {
+  await requireAuthorizedUser();
+  const parsed = statementSchema.safeParse(await searchParams);
+  if (!parsed.success) return <a href="/transacoes">Filtros inválidos. Limpar filtros</a>;
+  const filters = parsed.data;
+  const query = await statementQuery(filters);
+  const [accounts, total, categories, months] = await Promise.all([
+    prisma.account.findMany({select:{id:true,name:true,institution:true,currency:true},orderBy:[{institution:"asc"},{name:"asc"}]}),
+    prisma.transaction.count({where:query.where}),
+    prisma.transaction.groupBy({by:["category"],orderBy:{category:"asc"}}),
+    prisma.$queryRaw<{key:string}[]>`SELECT DISTINCT to_char(date, 'YYYY-MM') AS key FROM "Transaction" ORDER BY key DESC`,
   ]);
-
-  return (
-    <TransactionsView
-      accounts={accounts.map((acc) => ({
-        id: acc.id,
-        name: acc.name,
-        institution: acc.institution,
-        currency: acc.currency,
-      }))}
-      transactions={transactions.map((tx) => ({
-        id: tx.id,
-        accountId: tx.accountId,
-        accountName: tx.account.name,
-        institution: tx.account.institution,
-        accountType: tx.account.type,
-        currency: tx.account.currency,
-        dateIso: tx.date.toISOString(),
-        amount: Math.abs(toNumber(tx.amount)),
-        type: tx.type,
-        category: tx.category,
-        description: tx.description,
-        rawDescription: tx.rawDescription,
-        explanation: tx.explanation,
-        isRecurring: tx.isRecurring,
-        recurrenceType: tx.recurrenceType,
-        isInternalTransfer: tx.isInternalTransfer,
-      }))}
-    />
-  );
+  filters.page = Math.min(filters.page, Math.max(1,Math.ceil(total/PAGE_SIZE)));
+  const transactions = await prisma.transaction.findMany({...query,skip:(filters.page-1)*PAGE_SIZE,take:PAGE_SIZE});
+  return <TransactionsView accounts={accounts} transactions={transactions.map(statementRow)}
+    filters={filters} total={total} categories={categories.map(c=>c.category)}
+    monthOptions={months.map(m=>({...m,label:m.key}))} />;
 }

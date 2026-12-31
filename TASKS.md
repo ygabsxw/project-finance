@@ -113,3 +113,4 @@
 - [ ] P1 • Fechamento, explicações, proteção, operação e jornadas (A1–A5, A9–A15).
 - [ ] P2 • Calendário, variação, conferência CSV/OFX, análises e comparação de metas (A6–A8).
 - [x] B1/B5 • Contratos, competência UTC, liquidação e patrimônio. Testes offline de F01–03 e F07, janelas e ausência de histórico. No PostgreSQL 17 descartável, 6 migrações antigas + 06 preservaram saldo 1000 e valor 52, sem preencher câmbio ou liquidação. RLS verificada em 16 tabelas. Tipos globais aguardam consumidores das worktrees.
+- [x] A1/A2/A11 • Início, Fluxo e tetos consultam liquidação e competência. Extrato paginado, filtros por URL e exportação da consulta completa. Validação visual e integração dos adaptadores pendentes.

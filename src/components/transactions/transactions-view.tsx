@@ -4,8 +4,6 @@ import { AccountType, RecurrenceType, TransactionType } from "@prisma/client";
 import {
   flexRender,
   getCoreRowModel,
-  getPaginationRowModel,
-  getSortedRowModel,
   useReactTable,
   type ColumnDef,
   type SortingState,
@@ -25,8 +23,10 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useRouter } from "next/navigation";
-import { useMemo, useState, useTransition } from "react";
+import { exportStatement } from "@/actions/statement";
+import type { StatementFilters, statementRow } from "@/lib/statement";
+import { useRouter, useSearchParams } from "next/navigation";
+import { useEffect, useMemo, useState, useTransition } from "react";
 import {
   createManualTransactionAction,
   createRuleFromTransactionAction,
@@ -78,24 +78,7 @@ export interface AccountOption {
   currency: string;
 }
 
-export interface TransactionRow {
-  id: string;
-  accountId: string;
-  accountName: string;
-  institution: string;
-  accountType: AccountType;
-  currency: string;
-  dateIso: string;
-  amount: number;
-  type: TransactionType;
-  category: string;
-  description: string;
-  rawDescription: string;
-  explanation: string;
-  isRecurring: boolean;
-  recurrenceType: RecurrenceType;
-  isInternalTransfer: boolean;
-}
+export type TransactionRow = ReturnType<typeof statementRow>;
 
 function isUnspecifiedPurchase(tx: TransactionRow): boolean {
   if (tx.isInternalTransfer) {
@@ -112,6 +95,7 @@ function isUnspecifiedPurchase(tx: TransactionRow): boolean {
 }
 
 interface TransactionsViewProps {
+  filters:StatementFilters; total:number; categories:string[]; monthOptions:{key:string;label:string}[];
   accounts: AccountOption[];
   transactions: TransactionRow[];
 }
@@ -136,6 +120,7 @@ function formatDayGroupLabel(dateIso: string): string {
 }
 
 export function TransactionsView({
+  filters, total, categories, monthOptions,
   accounts,
   transactions,
 }: TransactionsViewProps) {
@@ -144,16 +129,32 @@ export function TransactionsView({
   const [isPending, startTransition] = useTransition();
 
   // Filters
-  const [search, setSearch] = useState("");
-  const [accountFilter, setAccountFilter] = useState("ALL");
-  const [typeFilter, setTypeFilter] = useState("ALL");
-  const [categoryFilter, setCategoryFilter] = useState("ALL");
-  const [recurrenceFilter, setRecurrenceFilter] = useState("ALL");
-  const [periodFilter, setPeriodFilter] = useState("ALL");
-  const [showInternal, setShowInternal] = useState(true);
-  const [sorting, setSorting] = useState<SortingState>([
-    { id: "dateIso", desc: true },
-  ]);
+  const params = useSearchParams();
+  const [search,setSearch] = useState(filters.q ?? "");
+  const accountFilter = filters.account ?? "ALL";
+  const typeFilter = filters.type ?? "ALL";
+  const categoryFilter = filters.category ?? "ALL";
+  const recurrenceFilter = filters.recurrence ?? "ALL";
+  const periodFilter = filters.month ? "MONTH:"+filters.month : filters.days ? "LAST_"+filters.days : "ALL";
+  const showInternal = !filters.personal && !filters.internal;
+  const sorting: SortingState = [{id:filters.sort,desc:filters.direction==="desc"}];
+  function change(values:Record<string,string>) {
+    const next = new URLSearchParams(params);
+    next.delete("page");
+    for(const [key,value] of Object.entries(values)){
+      if(value && value!=="ALL") next.set(key,value); else next.delete(key);
+    }
+    startTransition(()=>router.replace("/transacoes?"+next,{scroll:false}));
+  }
+  function setPeriodFilter(value:string){
+    change({month:value==="CURRENT_MONTH"?new Date().toISOString().slice(0,7):value.startsWith("MONTH:")?value.slice(6):"", days:value.startsWith("LAST_")?value.slice(5):""});
+  }
+  useEffect(()=>{setSearch(filters.q ?? "");},[filters.q]);
+  useEffect(()=>{
+    if(search===(filters.q ?? "")) return;
+    const timer = window.setTimeout(()=>change({q:search}),350);
+    return ()=>window.clearTimeout(timer);
+  },[search,params]);
 
   // Inline edit state
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -257,11 +258,6 @@ export function TransactionsView({
     });
   }
 
-  const categories = useMemo(() => {
-    const set = new Set(transactions.map((t) => t.category));
-    return Array.from(set).sort((a, b) => a.localeCompare(b, "pt-BR"));
-  }, [transactions]);
-
   const probableInvoicePayments = useMemo(() => {
     const INVOICE_REGEX =
       /(fatura|pag(?:amento)?\s*(?:de\s*)?cart[aã]o|itaucard|card\s*payment)/i;
@@ -282,13 +278,12 @@ export function TransactionsView({
         const txTime = new Date(tx.dateIso).getTime();
         const match = transactions.find(
           (candidate) =>
-            candidate.id !== tx.id &&
+            candidate.id !== tx.id && candidate.currency === tx.currency && !candidate.isInternalTransfer &&
             candidate.accountType === AccountType.CREDIT_CARD &&
             candidate.type === TransactionType.INCOME &&
             Math.abs(new Date(candidate.dateIso).getTime() - txTime) <=
               TWO_DAYS_MS &&
-            Math.abs(candidate.amount - tx.amount) <=
-              Math.max(0.5, tx.amount * 0.01),
+            candidate.amount === tx.amount,
         );
         return {
           debit: tx,
@@ -296,101 +291,6 @@ export function TransactionsView({
         };
       });
   }, [transactions]);
-
-  const monthOptions = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const tx of transactions) {
-      const d = new Date(tx.dateIso);
-      const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
-      if (!map.has(key)) {
-        map.set(
-          key,
-          d.toLocaleDateString("pt-BR", {
-            timeZone: "UTC",
-            month: "short",
-            year: "2-digit",
-          }),
-        );
-      }
-    }
-    return Array.from(map.entries())
-      .sort(([a], [b]) => b.localeCompare(a))
-      .map(([key, label]) => ({ key, label }));
-  }, [transactions]);
-
-  const filteredData = useMemo(() => {
-    const query = search.trim().toLowerCase();
-    const now = new Date();
-    const currentYear = now.getUTCFullYear();
-    const currentMonth = now.getUTCMonth();
-
-    return transactions.filter((tx) => {
-      if (!showInternal && tx.isInternalTransfer) {
-        return false;
-      }
-      if (accountFilter !== "ALL" && tx.accountId !== accountFilter) {
-        return false;
-      }
-      if (typeFilter !== "ALL" && tx.type !== typeFilter) {
-        return false;
-      }
-      if (categoryFilter !== "ALL" && tx.category !== categoryFilter) {
-        return false;
-      }
-      if (
-        recurrenceFilter !== "ALL" &&
-        tx.recurrenceType !== recurrenceFilter
-      ) {
-        return false;
-      }
-
-      if (periodFilter !== "ALL") {
-        const d = new Date(tx.dateIso);
-        if (periodFilter.startsWith("MONTH:")) {
-          const targetKey = periodFilter.slice("MONTH:".length);
-          const txKey = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
-          if (txKey !== targetKey) {
-            return false;
-          }
-        } else {
-          const diffDays =
-            (now.getTime() - d.getTime()) / (1000 * 60 * 60 * 24);
-          if (
-            periodFilter === "CURRENT_MONTH" &&
-            (d.getUTCFullYear() !== currentYear ||
-              d.getUTCMonth() !== currentMonth)
-          ) {
-            return false;
-          }
-          if (periodFilter === "LAST_30" && diffDays > 30) {
-            return false;
-          }
-          if (periodFilter === "LAST_90" && diffDays > 90) {
-            return false;
-          }
-        }
-      }
-
-      if (query) {
-        const haystack =
-          `${tx.description} ${tx.rawDescription} ${tx.explanation} ${tx.category} ${tx.institution}`.toLowerCase();
-        if (!haystack.includes(query)) {
-          return false;
-        }
-      }
-
-      return true;
-    });
-  }, [
-    transactions,
-    showInternal,
-    accountFilter,
-    typeFilter,
-    categoryFilter,
-    recurrenceFilter,
-    periodFilter,
-    search,
-  ]);
 
   function startInlineEdit(tx: TransactionRow) {
     setEditingId(tx.id);
@@ -742,7 +642,7 @@ export function TransactionsView({
               )}
             >
               {isIncome ? "+" : "-"}
-              {formatMoney(tx.amount, tx.currency)}
+              {tx.pending ? "Pendente" : formatMoney(tx.amountBrl!)}
             </div>
           );
         },
@@ -840,16 +740,18 @@ export function TransactionsView({
   );
 
   const table = useReactTable({
-    data: filteredData,
-    columns,
-    state: { sorting },
-    onSortingChange: setSorting,
-    getCoreRowModel: getCoreRowModel(),
-    getSortedRowModel: getSortedRowModel(),
-    getPaginationRowModel: getPaginationRowModel(),
-    initialState: {
-      pagination: { pageSize: 15 },
+    data: transactions, columns,
+    state: {sorting, pagination:{pageIndex:filters.page-1,pageSize:15}},
+    manualPagination:true, manualSorting:true, rowCount:total,
+    onPaginationChange:update=>{
+      const next = typeof update==="function" ? update({pageIndex:filters.page-1,pageSize:15}) : update;
+      change({page:String(next.pageIndex+1)});
     },
+    onSortingChange:update=>{
+      const next = (typeof update==="function" ? update(sorting) : update)[0];
+      change({sort:next?.id ?? "dateIso",direction:next?.desc?"desc":"asc"});
+    },
+    getCoreRowModel:getCoreRowModel(),
   });
 
   return (
@@ -870,8 +772,8 @@ export function TransactionsView({
             type="button"
             variant="outline"
             size="sm"
-            disabled={filteredData.length === 0}
-            onClick={() =>
+            disabled={total === 0}
+            onClick={async () =>
               triggerCsvDownload(
                 "transacoes-extrato.csv",
                 [
@@ -887,7 +789,7 @@ export function TransactionsView({
                   "Moeda",
                   "Explicação",
                 ],
-                filteredData.map((tx) => [
+                (await exportStatement(filters)).map((tx) => [
                   formatDateBr(tx.dateIso),
                   tx.institution,
                   tx.accountName,
@@ -919,6 +821,11 @@ export function TransactionsView({
         </div>
       </div>
 
+      <div className="flex flex-wrap items-center gap-4 text-sm text-gold">
+        <a href="/importar">Importar CSV ou OFX</a><a href="/revisao">Revisar correspondências</a>
+        <a href="/transacoes">Limpar filtros</a>
+      </div>
+      {filters.personal && <p className="text-xs text-muted-foreground">Recorte pessoal por competência em UTC. Exclui benefícios, terceiros, transferências, faturas pagas e pendências. Salários desde o dia 25 contam no próximo mês.</p>}
       {probableInvoicePayments.length > 0 ? (
         <Card className="border-amber-500/40 bg-amber-500/5">
           <CardHeader className="pb-2">
@@ -993,7 +900,7 @@ export function TransactionsView({
               <Input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Buscar descrição, categoria ou explicação..."
+                aria-label="Buscar no extrato" maxLength={160} placeholder="Buscar no extrato"
                 className="pl-8"
               />
             </div>
@@ -1020,7 +927,7 @@ export function TransactionsView({
             )}
           >
 
-          <Select value={accountFilter} onValueChange={setAccountFilter}>
+          <Select value={accountFilter} onValueChange={v=>change({account:v})}>
             <SelectTrigger>
               <SelectValue placeholder="Conta" />
             </SelectTrigger>
@@ -1034,7 +941,7 @@ export function TransactionsView({
             </SelectContent>
           </Select>
 
-          <Select value={typeFilter} onValueChange={setTypeFilter}>
+          <Select value={typeFilter} onValueChange={v=>change({type:v})}>
             <SelectTrigger>
               <SelectValue placeholder="Tipo" />
             </SelectTrigger>
@@ -1048,7 +955,7 @@ export function TransactionsView({
             </SelectContent>
           </Select>
 
-          <Select value={categoryFilter} onValueChange={setCategoryFilter}>
+          <Select value={categoryFilter} onValueChange={v=>change({category:v})}>
             <SelectTrigger>
               <SelectValue placeholder="Categoria" />
             </SelectTrigger>
@@ -1079,7 +986,7 @@ export function TransactionsView({
             </SelectContent>
           </Select>
 
-          <Select value={recurrenceFilter} onValueChange={setRecurrenceFilter}>
+          <Select value={recurrenceFilter} onValueChange={v=>change({recurrence:v})}>
             <SelectTrigger>
               <SelectValue placeholder="Recorrência" />
             </SelectTrigger>
@@ -1097,7 +1004,7 @@ export function TransactionsView({
             <input
               type="checkbox"
               checked={showInternal}
-              onChange={(e) => setShowInternal(e.target.checked)}
+              onChange={(e) => change({internal:e.target.checked?"":"0",personal:""})}
               className="h-4 w-4 rounded border-input"
             />
             Mostrar transferências internas / faturas
@@ -1189,7 +1096,7 @@ export function TransactionsView({
                                   )}
                                 >
                                   {isIncome ? "+" : "-"}
-                                  {formatMoney(tx.amount, tx.currency)}
+                                  {tx.pending ? "Pendente" : formatMoney(tx.amountBrl!)}
                                 </div>
                                 <div className="max-w-[110px] truncate text-[11px] text-muted-foreground">
                                   {tx.category}
@@ -1278,7 +1185,7 @@ export function TransactionsView({
 
           <div className="flex items-center justify-between border-t px-4 py-3 text-xs text-muted-foreground">
             <span>
-              {filteredData.length} lançamento(s) • Página{" "}
+              {total} lançamento(s) • Página{" "}
               {table.getState().pagination.pageIndex + 1} de{" "}
               {Math.max(1, table.getPageCount())}
             </span>
@@ -1705,7 +1612,9 @@ export function TransactionsView({
             <div className="flex items-start justify-between gap-3 border-b px-5 py-4">
               <div className="min-w-0 space-y-1">
                 <div className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-                  {formatDateBr(detailTx.dateIso)} · {detailTx.institution}
+                  {formatDateBr(detailTx.dateIso)} · {detailTx.institution} · {detailTx.source}
+                  <br />Registro {detailTx.amount} {detailTx.currency} {detailTx.original && " · Original "+detailTx.original}
+                  {detailTx.rate && " · Câmbio "+detailTx.rate}
                 </div>
                 <div
                   className={cn(
@@ -1718,7 +1627,7 @@ export function TransactionsView({
                   )}
                 >
                   {detailTx.type === TransactionType.INCOME ? "+" : "-"}
-                  {formatMoney(detailTx.amount, detailTx.currency)}
+                  {detailTx.pending ? "Pendente" : formatMoney(detailTx.amountBrl!)}
                 </div>
               </div>
               <Button

@@ -32,7 +32,7 @@
 
 :root {
   --radius: 0.75rem;
-  --brand-gold: #9a7b3a;
+  --brand-gold: #80601f;
   --background: #fafafa;
   --foreground: #111113;
   --card: #ffffff;
@@ -50,7 +50,7 @@
   --destructive: #e11d48;
   --border: rgba(17, 17, 19, 0.09);
   --input: rgba(17, 17, 19, 0.12);
-  --ring: #9a7b3a;
+  --ring: #80601f;
 }
 
 .dark {

@@ -1,0 +1,56 @@
+import { RecurrenceType, type Prisma } from "@prisma/client";
+import { z } from "zod";
+import { prisma } from "./prisma";
+import { bookedBrl, internalCategories, monthStart, settlement, toNumber } from "./money";
+import { personalLedger } from "./ledger";
+
+const month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
+const filter = z.string().max(120).optional();
+export const statementSchema = z.object({
+  q: z.string().max(160).optional(), account:filter, category:filter,
+  type:z.enum(["INCOME","EXPENSE"]).optional(), recurrence:z.nativeEnum(RecurrenceType).optional(),
+  personal:z.literal("1").optional(), internal:z.literal("0").optional(),
+  month:month.optional(), days:z.enum(["30","90"]).optional(),
+  page:z.coerce.number().int().min(1).max(1000000).default(1),
+  sort:z.enum(["dateIso","amount","accountName","category","description"]).default("dateIso"),
+  direction:z.enum(["asc","desc"]).default("desc"),
+});
+export type StatementFilters = z.infer<typeof statementSchema>;
+export const PAGE_SIZE = 15;
+
+export async function statementQuery(filters: StatementFilters) {
+  const {account,category,type,recurrence,q,sort,direction,month,personal,days} = filters;
+  const start = month ? new Date(month+"-01T00:00Z") : null;
+  const where: Prisma.TransactionWhereInput = {
+    accountId:account, category,type,recurrenceType:recurrence,
+    reconciliation:{in:["CONFIRMED","PENDING"]},
+    ...(filters.internal === "0" || personal ? {isInternalTransfer:false, NOT:{category:{in:internalCategories}}}:{}),
+    ...(personal ? {account:{ownership:"PERSONAL"},reconciliation:"CONFIRMED"}:{}),
+  };
+  if (start && personal) {
+    const {rows} = await personalLedger(start,monthStart(start,1));
+    where.id = {in:rows.map(r=>r.id)};
+  } else if(start) where.date = {gte:start,lt:monthStart(start,1)};
+  else if(days) where.date = {gte:new Date(Date.now()-Number(days)*86400000),lte:new Date()};
+  if(q) {
+    const contains = {contains:q.replace(/[\\%_]/g,"\\$&"),mode:"insensitive" as const};
+    where.OR = [{description:contains},{rawDescription:contains},{category:contains},{explanation:contains},{account:{institution:contains}}];
+  }
+  const order: Prisma.TransactionOrderByWithRelationInput = sort==="accountName"
+    ? {account:{name:direction}} : {[sort==="dateIso"?"date":sort]:direction};
+  return {where,orderBy:[order,{id:"asc" as const}],include:{account:true}};
+}
+
+export function statementRow(tx: Prisma.TransactionGetPayload<{include:{account:true}}>) {
+  return {
+    id:tx.id,accountId:tx.accountId,accountName:tx.account.name,institution:tx.account.institution,
+    accountType:tx.account.type,currency:tx.accountCurrency ?? tx.account.currency,dateIso:tx.date.toISOString(),
+    amount:settlement(tx) ?? Math.abs(toNumber(tx.amount)),amountBrl:bookedBrl(tx),
+    original:tx.originalAmount && tx.originalCurrency ? tx.originalAmount.toFixed(2)+" "+tx.originalCurrency : null,
+    rate:tx.fxRate && tx.fxDate && tx.fxSource ? tx.fxRate.toString()+" · "+tx.fxDate.toISOString().slice(0,10)+" · "+tx.fxSource : null,
+    source:tx.source, pending:tx.reconciliation!=="CONFIRMED" || bookedBrl(tx)===null,
+    type:tx.type, category:tx.category, description:tx.description, rawDescription:tx.rawDescription,
+    explanation:tx.explanation, isRecurring:tx.isRecurring, recurrenceType:tx.recurrenceType,
+    isInternalTransfer:tx.isInternalTransfer,
+  };
+}

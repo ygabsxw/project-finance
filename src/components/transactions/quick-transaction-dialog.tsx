@@ -113,19 +113,19 @@ export function QuickTransactionDialog({
 
         <form onSubmit={handleSubmit} className="space-y-3">
           {errorMsg ? (
-            <div className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
+            <div role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
               {errorMsg}
             </div>
           ) : null}
 
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="min-w-0 space-y-1">
-              <label className="text-xs font-medium">Tipo</label>
+              <label htmlFor="quick-type" className="text-xs font-medium">Tipo</label>
               <Select
                 value={type}
                 onValueChange={(v) => setType(v as TransactionType)}
               >
-                <SelectTrigger className="w-full min-w-0">
+                <SelectTrigger id="quick-type" className="w-full min-w-0">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -136,9 +136,9 @@ export function QuickTransactionDialog({
             </div>
 
             <div className="min-w-0 space-y-1">
-              <label className="text-xs font-medium">Conta / Cartão</label>
+              <label htmlFor="quick-account" className="text-xs font-medium">Conta / Cartão</label>
               <Select value={accountId} onValueChange={setAccountId}>
-                <SelectTrigger className="w-full min-w-0">
+                <SelectTrigger id="quick-account" className="w-full min-w-0">
                   <SelectValue placeholder="Selecione a conta" />
                 </SelectTrigger>
                 <SelectContent>
@@ -154,8 +154,8 @@ export function QuickTransactionDialog({
 
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-1">
-              <label className="text-xs font-medium">Valor</label>
-              <Input
+              <label htmlFor="quick-amount" className="text-xs font-medium">Valor</label>
+              <Input id="quick-amount"
                 type="number"
                 step="0.01"
                 min="0.01"
@@ -167,8 +167,8 @@ export function QuickTransactionDialog({
             </div>
 
             <div className="space-y-1">
-              <label className="text-xs font-medium">Data</label>
-              <Input
+              <label htmlFor="quick-date" className="text-xs font-medium">Data</label>
+              <Input id="quick-date"
                 type="date"
                 value={date}
                 onChange={(e) => setDate(e.target.value)}
@@ -178,8 +178,8 @@ export function QuickTransactionDialog({
           </div>
 
           <div className="space-y-1">
-            <label className="text-xs font-medium">Descrição / Estabelecimento</label>
-            <Input
+            <label htmlFor="quick-description" className="text-xs font-medium">Descrição / Estabelecimento</label>
+            <Input id="quick-description"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder="Ex.: Uber, Supermercado, Salário..."
@@ -188,8 +188,8 @@ export function QuickTransactionDialog({
           </div>
 
           <div className="space-y-1">
-            <label className="text-xs font-medium">Categoria (opcional)</label>
-            <Input
+            <label htmlFor="quick-category" className="text-xs font-medium">Categoria (opcional)</label>
+            <Input id="quick-category"
               value={category}
               onChange={(e) => setCategory(e.target.value)}
               placeholder="Deixe em branco para classificar automaticamente"

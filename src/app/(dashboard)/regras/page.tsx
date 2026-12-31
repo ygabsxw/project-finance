@@ -2,7 +2,8 @@ import { TransactionType } from "@prisma/client";
 import { redirect } from "next/navigation";
 import { RulesAndBudgetsView } from "@/components/rules/rules-budgets-view";
 import { requireAuthorizedUser, UnauthorizedError } from "@/lib/auth-guard";
-import { toNumber } from "@/lib/engines/classifier";
+import { toNumber, money } from "@/lib/money";
+import { personalLedger } from "@/lib/ledger";
 import { prisma } from "@/lib/prisma";
 
 export const dynamic = "force-dynamic";
@@ -32,29 +33,22 @@ export default async function RulesAndBudgetsPage() {
     prisma.budgetLimit.findMany({
       orderBy: { category: "asc" },
     }),
-    prisma.transaction.findMany({
-      where: {
-        type: TransactionType.EXPENSE,
-        isInternalTransfer: false,
-        date: { gte: monthStart, lt: nextMonthStart },
-      },
-      select: {
-        category: true,
-        amount: true,
-      },
-    }),
+    personalLedger(monthStart,nextMonthStart),
     prisma.account.findMany({
       orderBy: [{ institution: "asc" }, { name: "asc" }],
     }),
   ]);
 
   const spentByCategory = new Map<string, number>();
-  for (const tx of currentMonthExpenses) {
+  for (const tx of currentMonthExpenses.rows) {
+    if(tx.type !== TransactionType.EXPENSE) continue;
     const prev = spentByCategory.get(tx.category) ?? 0;
-    spentByCategory.set(tx.category, prev + Math.abs(toNumber(tx.amount)));
+    spentByCategory.set(tx.category, money(prev + tx.amountBrl));
   }
 
   return (
+    <>
+    {currentMonthExpenses.pending > 0 && <p role="status">Orçamentos parciais. {currentMonthExpenses.pending} lançamentos precisam de conferência.</p>}
     <RulesAndBudgetsView
       rules={rules.map((r) => ({
         id: r.id,
@@ -89,6 +83,6 @@ export default async function RulesAndBudgetsPage() {
         monthlyAllowance:
           acc.monthlyAllowance !== null ? toNumber(acc.monthlyAllowance) : null,
       }))}
-    />
+    /></>
   );
 }

@@ -1,5 +1,7 @@
 "use client";
 
+import { upsertBudgetLimitAction } from "@/actions/rules";
+
 import {
   AccountOwnership,
   AccountType,
@@ -89,7 +91,8 @@ export interface CreditCardAccountItem {
   id: string;
   name: string;
   institution: string;
-  balance: number;
+  balance: number | null;
+  limitBrl: number | null;
   creditLimit: number | null;
   closingDay: number | null;
   dueDay: number | null;
@@ -108,6 +111,7 @@ export interface CashflowExpenseItem {
   currency: string;
   dateIso: string;
   amountBrl: number;
+  period: string;
   type: TransactionType;
   category: string;
   description: string;
@@ -117,6 +121,8 @@ export interface CashflowExpenseItem {
 }
 
 interface ExpensesViewProps {
+  pending: number;
+  budgets: {category:string;limit:number}[];
   accounts: AccountProfileSummary[];
   creditCards: CreditCardAccountItem[];
   transactions: CashflowExpenseItem[];
@@ -190,38 +196,8 @@ function getCurrentCycleStart(closingDay: number | null): Date {
   );
 }
 
-function getEffectiveMonthKey(item: {
-  dateIso: string;
-  type: TransactionType;
-  category: string;
-  accountOwnership: AccountOwnership;
-}): string {
-  const d = new Date(item.dateIso);
-  let year = d.getUTCFullYear();
-  let month = d.getUTCMonth(); // 0-indexed
-
-  if (item.type === TransactionType.INCOME && d.getUTCDate() >= 25) {
-    const normCat = item.category
-      .normalize("NFD")
-      .replace(/[\u0300-\u036f]/g, "")
-      .toLowerCase();
-    const isMonthlySalaryOrBenefit =
-      normCat.includes("salario") ||
-      normCat.includes("salary") ||
-      item.accountOwnership === AccountOwnership.BENEFIT;
-    if (isMonthlySalaryOrBenefit) {
-      month += 1;
-      if (month > 11) {
-        month = 0;
-        year += 1;
-      }
-    }
-  }
-
-  return `${year}-${String(month + 1).padStart(2, "0")}`;
-}
-
 export function ExpensesView({
+  pending, budgets,
   accounts,
   creditCards,
   transactions,
@@ -232,7 +208,7 @@ export function ExpensesView({
   const [period, setPeriod] = useState<PeriodFilter>("CURRENT_MONTH");
   const [selectedMonthKey, setSelectedMonthKey] = useState<string | null>(null);
   const [ownershipPreset, setOwnershipPreset] =
-    useState<OwnershipPreset>("ALL");
+    useState<OwnershipPreset>("PERSONAL");
   const [accountFilterMode, setAccountFilterMode] =
     useState<AccountFilterMode>("INCLUDE");
   const [selectedAccountIds, setSelectedAccountIds] = useState<string[]>([]);
@@ -248,6 +224,7 @@ export function ExpensesView({
   const [closingDayInput, setClosingDayInput] = useState("");
   const [dueDayInput, setDueDayInput] = useState("");
   const [creditLimitInput, setCreditLimitInput] = useState("");
+  const [budgetNotice,setBudgetNotice] = useState("");
   const [cardError, setCardError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -260,14 +237,14 @@ export function ExpensesView({
 
     return transactions.filter((item) => {
       if (selectedMonthKey) {
-        return getEffectiveMonthKey(item) === selectedMonthKey;
+        return item.period === selectedMonthKey;
       }
       if (period === "CURRENT_MONTH") {
-        return getEffectiveMonthKey(item) === currentMonthKey;
+        return item.period === currentMonthKey;
       }
       const d = new Date(item.dateIso);
       const diffDays = (now.getTime() - d.getTime()) / (1000 * 60 * 60 * 24);
-      return period === "LAST_30" ? diffDays <= 30 : diffDays <= 90;
+      return diffDays >= 0 && diffDays <= (period === "LAST_30" ? 30 : 90);
     });
   }, [transactions, period, selectedMonthKey]);
 
@@ -567,8 +544,8 @@ export function ExpensesView({
       if (!accountMatches(item.accountId, item.accountOwnership)) {
         continue;
       }
-      const d = new Date(item.dateIso);
-      const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+      const key = item.period;
+      const d = new Date(key + "-01T12:00:00Z");
       const existing = byMonth.get(key) ?? {
         monthLabel: d.toLocaleDateString("pt-BR", {
           timeZone: "UTC",
@@ -613,17 +590,17 @@ export function ExpensesView({
           )
           .reduce((sum, e) => sum + e.amountBrl, 0);
 
-        const openInvoiceBrl = card.balance > 0 ? card.balance : cycleSum;
+        const openInvoiceBrl = card.balance === null ? null : Math.max(0,card.balance);
         const daysToClose =
           card.closingDay !== null ? getDaysUntilDay(card.closingDay) : null;
         const limitUsagePct =
-          card.creditLimit && card.creditLimit > 0
-            ? Math.min(100, (openInvoiceBrl / card.creditLimit) * 100)
+          card.limitBrl && card.limitBrl > 0 && openInvoiceBrl !== null
+            ? Math.min(100, (openInvoiceBrl / card.limitBrl) * 100)
             : null;
 
         return {
           ...card,
-          openInvoiceBrl,
+          openInvoiceBrl, cycleSum,
           daysToClose,
           limitUsagePct,
         };
@@ -631,7 +608,7 @@ export function ExpensesView({
   }, [creditCards, transactions, accountMatches]);
 
   const totalOpenInvoicesBrl = useMemo(
-    () => enrichedCards.reduce((sum, c) => sum + c.openInvoiceBrl, 0),
+    () => enrichedCards.some(c=>c.openInvoiceBrl===null) ? null : enrichedCards.reduce((sum, c) => sum + (c.openInvoiceBrl ?? 0), 0),
     [enrichedCards],
   );
 
@@ -895,8 +872,7 @@ export function ExpensesView({
             Fluxo de Caixa, Gastos & Benefícios
           </h1>
           <p className="text-sm text-muted-foreground">
-            Separe seu dinheiro, benefícios (VR/VA) e gastos de terceiros sem
-            duplicar transferências internas.
+            Competência em UTC. Salários e benefícios a partir do dia 25 entram no mês seguinte. Os filtros de dias usam a data de caixa.
           </p>
         </div>
 
@@ -940,6 +916,97 @@ export function ExpensesView({
         </div>
       </div>
 
+      {pending > 0 && <p role="status" className="text-sm">Visão parcial. {pending} lançamentos na janela consultada aguardam confirmação ou conversão.</p>}
+      {/* 4 Unified KPIs (2x2 on mobile, 4 cols on xl) */}
+      <section className="grid min-[360px]:grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between px-3.5 pb-1.5 sm:px-5">
+            <CardDescription className="text-xs">Receitas</CardDescription>
+            <ArrowUpRight className="h-4 w-4 shrink-0 text-emerald-500" />
+          </CardHeader>
+          <CardContent className="px-3.5 sm:px-5">
+            <div className="text-lg font-semibold tabular-nums text-emerald-500 sm:text-2xl">
+              {formatMoney(summary.incomeBrl)}
+            </div>
+            <p className="mt-1 text-[11px] text-muted-foreground sm:text-xs">
+              {filteredIncomes.length} entrada(s)
+            </p>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between px-3.5 pb-1.5 sm:px-5">
+            <CardDescription className="text-xs">Despesas</CardDescription>
+            <ArrowDownRight className="h-4 w-4 shrink-0 text-rose-500" />
+          </CardHeader>
+          <CardContent className="px-3.5 sm:px-5">
+            <div className="text-lg font-semibold tabular-nums text-rose-500 sm:text-2xl">
+              {formatMoney(summary.totalExpenseBrl)}
+            </div>
+            <p className="mt-1 text-[11px] text-muted-foreground sm:text-xs">
+              {formatPercent(summary.fixedPct)} fixos •{" "}
+              {formatPercent(summary.variablePct)} var.
+            </p>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between px-3.5 pb-1.5 sm:px-5">
+            <CardDescription className="text-xs">Saldo Líquido</CardDescription>
+            <PiggyBank className="h-4 w-4 shrink-0 text-gold" />
+          </CardHeader>
+          <CardContent className="px-3.5 sm:px-5">
+            <div
+              className={cn(
+                "text-lg font-semibold tabular-nums sm:text-2xl",
+                summary.netBalanceBrl >= 0
+                  ? "text-emerald-500"
+                  : "text-rose-500",
+              )}
+            >
+              {formatMoney(summary.netBalanceBrl)}
+            </div>
+            <p className="mt-1 text-[11px] text-muted-foreground sm:text-xs">
+              Poupança: {summary.incomeBrl > 0 ? formatPercent(summary.savingsRatePct) : "—"}
+            </p>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between px-3.5 pb-1.5 sm:px-5">
+            <CardDescription className="text-xs">Faturas Abertas</CardDescription>
+            <CreditCard className="h-4 w-4 shrink-0 text-sky-400" />
+          </CardHeader>
+          <CardContent className="px-3.5 sm:px-5">
+            <div className="text-lg font-semibold tabular-nums sm:text-2xl">
+              {totalOpenInvoicesBrl === null ? "Sem câmbio" : formatMoney(totalOpenInvoicesBrl)}
+            </div>
+            <p className="mt-1 text-[11px] text-muted-foreground sm:text-xs">
+              {enrichedCards.length} cartão(ões)
+            </p>
+          </CardContent>
+        </Card>
+      </section>
+
+      {period === "CURRENT_MONTH" && !selectedMonthKey && ownershipPreset === "PERSONAL" && !selectedAccountIds.length &&
+      <details className="rounded-xl border bg-card p-4">
+        <summary className="cursor-pointer text-sm font-medium">Orçamentos por categoria · editar limites em reais</summary>
+        <div className="mt-3 divide-y">
+          {Array.from(new Set([...summary.categoryData.map(x=>x.name),...budgets.map(x=>x.category)])).map(category=>{
+            const limit = budgets.find(x=>x.category===category)?.limit;
+            const spent = summary.categoryData.find(x=>x.name===category)?.valueBrl ?? 0;
+            return <form key={category} className="flex flex-wrap items-center gap-2 py-2 text-sm" action={async data=>{
+              try {await upsertBudgetLimitAction({category,monthlyLimit:Number(data.get("limit"))});setBudgetNotice("Limite salvo.");router.refresh();}
+              catch {setBudgetNotice("Confira o limite e tente novamente.");}
+            }}>
+              <a className="mr-auto text-gold hover:underline" href={`/transacoes?personal=1&type=EXPENSE&month=${new Date().toISOString().slice(0,7)}&category=${encodeURIComponent(category)}`}>{category} · {formatMoney(spent)} {limit ? `(${formatPercent(100*spent/limit)})` : ""}</a>
+              <Input aria-label={`Limite em reais de ${category}`} className="w-28" name="limit" type="number" required step="0.01" min="0.01" defaultValue={limit} />
+              <Button size="sm">Salvar</Button>
+            </form>;
+          })}
+          <p role="status" className="text-xs">{budgetNotice}</p>
+        </div>
+      </details>}
       {/* Two-level Filter Bar: Ownership Presets + Fine Account Chips */}
       <Card>
         <CardContent className="space-y-3 p-3.5">
@@ -1195,77 +1262,6 @@ export function ExpensesView({
           ) : null}
         </CardContent>
       </Card>
-
-      {/* 4 Unified KPIs (2x2 on mobile, 4 cols on xl) */}
-      <section className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between px-3.5 pb-1.5 sm:px-5">
-            <CardDescription className="text-xs">Receitas</CardDescription>
-            <ArrowUpRight className="h-4 w-4 shrink-0 text-emerald-500" />
-          </CardHeader>
-          <CardContent className="px-3.5 sm:px-5">
-            <div className="text-lg font-semibold tabular-nums text-emerald-500 sm:text-2xl">
-              {formatMoney(summary.incomeBrl)}
-            </div>
-            <p className="mt-1 text-[11px] text-muted-foreground sm:text-xs">
-              {filteredIncomes.length} entrada(s)
-            </p>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between px-3.5 pb-1.5 sm:px-5">
-            <CardDescription className="text-xs">Despesas</CardDescription>
-            <ArrowDownRight className="h-4 w-4 shrink-0 text-rose-500" />
-          </CardHeader>
-          <CardContent className="px-3.5 sm:px-5">
-            <div className="text-lg font-semibold tabular-nums text-rose-500 sm:text-2xl">
-              {formatMoney(summary.totalExpenseBrl)}
-            </div>
-            <p className="mt-1 text-[11px] text-muted-foreground sm:text-xs">
-              {formatPercent(summary.fixedPct)} fixos •{" "}
-              {formatPercent(summary.variablePct)} var.
-            </p>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between px-3.5 pb-1.5 sm:px-5">
-            <CardDescription className="text-xs">Saldo Líquido</CardDescription>
-            <PiggyBank className="h-4 w-4 shrink-0 text-gold" />
-          </CardHeader>
-          <CardContent className="px-3.5 sm:px-5">
-            <div
-              className={cn(
-                "text-lg font-semibold tabular-nums sm:text-2xl",
-                summary.netBalanceBrl >= 0
-                  ? "text-emerald-500"
-                  : "text-rose-500",
-              )}
-            >
-              {formatMoney(summary.netBalanceBrl)}
-            </div>
-            <p className="mt-1 text-[11px] text-muted-foreground sm:text-xs">
-              Poupança: {formatPercent(summary.savingsRatePct)}
-            </p>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between px-3.5 pb-1.5 sm:px-5">
-            <CardDescription className="text-xs">Faturas Abertas</CardDescription>
-            <CreditCard className="h-4 w-4 shrink-0 text-sky-400" />
-          </CardHeader>
-          <CardContent className="px-3.5 sm:px-5">
-            <div className="text-lg font-semibold tabular-nums sm:text-2xl">
-              {formatMoney(totalOpenInvoicesBrl)}
-            </div>
-            <p className="mt-1 text-[11px] text-muted-foreground sm:text-xs">
-              {enrichedCards.length} cartão(ões)
-            </p>
-          </CardContent>
-        </Card>
-      </section>
 
       {/* Rich Primary Charts Section (no hiding behind extra clicks) */}
       <section className="grid gap-6 lg:grid-cols-2">
@@ -1576,7 +1572,7 @@ export function ExpensesView({
             Cartões de Crédito & Faturas Abertas
           </h2>
           <p className="text-sm text-muted-foreground">
-            Fatura aberta atual, dia de fechamento, vencimento e titularidade.
+            Fatura informada, dia de fechamento, vencimento e titularidade.
           </p>
         </div>
 
@@ -1611,10 +1607,10 @@ export function ExpensesView({
                 <CardContent className="space-y-3">
                   <div>
                     <div className="text-xs text-muted-foreground">
-                      Fatura aberta atual
+                      Fatura informada · compras no ciclo estimado {formatMoney(card.cycleSum)}
                     </div>
                     <div className="text-2xl font-bold">
-                      {formatMoney(card.openInvoiceBrl, card.currency)}
+                      {card.openInvoiceBrl === null ? "Sem câmbio" : formatMoney(card.openInvoiceBrl)}
                     </div>
                   </div>
 
@@ -1634,7 +1630,7 @@ export function ExpensesView({
                     ) : null}
                   </div>
 
-                  {card.creditLimit && card.creditLimit > 0 ? (
+                  {card.limitUsagePct !== null && card.creditLimit !== null ? (
                     <div className="space-y-1">
                       <Progress
                         value={card.limitUsagePct ?? 0}

@@ -1,5 +1,7 @@
 "use client";
 
+import { snapshotWindow } from "@/lib/money";
+
 import { AccountType } from "@prisma/client";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -84,7 +86,7 @@ export interface AllocationSlice {
 export interface SnapshotPoint {
   dateIso: string;
   totalBrl: number;
-  totalUsd: number;
+  totalUsd: number | null;
 }
 
 export interface MonthlyCashflowPoint {
@@ -100,6 +102,7 @@ export interface DashboardAccountItem {
   type: AccountType;
   balance: number;
   currency: "BRL" | "USD";
+  observedAt: string | null;
   sourceLabel: "Open Finance" | "Binance" | "Manual";
 }
 
@@ -116,18 +119,22 @@ export interface DashboardGoalPreview {
     currentSavedBrl: number;
     effectiveTargetBrl: number;
     requiredMonthlyBrl: number;
-    status: "COMPLETED" | "ON_TRACK" | "ATTENTION" | "BEHIND";
+    status: "OVERDUE" | "COMPLETED" | "ON_TRACK" | "ATTENTION" | "BEHIND";
   }>;
 }
 
 export interface DashboardViewProps {
   kpis: {
+    month: string;
+    complete: boolean;
+    grossBrl: number;
+    liabilitiesBrl: number;
     totalNetWorthBrl: number;
     checkingBalanceBrl: number;
     investedTotalBrl: number;
     monthlyIncomeBrl: number;
     monthlyExpenseBrl: number;
-    savingsRatePct: number;
+    savingsRatePct: number | null;
   };
   accounts: DashboardAccountItem[];
   emergencyFund: EmergencyFundSummary;
@@ -183,6 +190,7 @@ export function DashboardView({
   const [accType, setAccType] = useState<AccountType>(AccountType.CHECKING);
   const [accBalance, setAccBalance] = useState("");
   const [accCurrency, setAccCurrency] = useState<"BRL" | "USD">("BRL");
+  const [snapshotPending,setSnapshotPending] = useState(false);
   const [accError, setAccError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -216,7 +224,7 @@ export function DashboardView({
     setAccError(null);
     startTransition(async () => {
       try {
-        await upsertManualAccountAction({
+        const result = await upsertManualAccountAction({
           id: editingAccId,
           name: accName,
           institution: accInstitution,
@@ -224,6 +232,7 @@ export function DashboardView({
           balance: Number(accBalance),
           currency: accCurrency,
         });
+        setSnapshotPending(result.snapshotPending);
         setAccDialogOpen(false);
         router.refresh();
       } catch (err) {
@@ -236,10 +245,11 @@ export function DashboardView({
 
   const evolutionData = useMemo(
     () =>
-      snapshots.map((item) => ({
+      snapshots.filter(item => currency !== "USD" || item.totalUsd !== null).map((item) => ({
+        dateIso: item.dateIso,
         label: formatDateShortBr(item.dateIso),
         value: Number(
-          (currency === "USD" ? item.totalUsd : item.totalBrl).toFixed(2),
+          (currency === "USD" ? item.totalUsd! : item.totalBrl).toFixed(2),
         ),
       })),
     [snapshots, currency],
@@ -247,7 +257,7 @@ export function DashboardView({
 
   const filteredEvolutionData = useMemo(() => {
     const limit = evolutionRange === "7D" ? 7 : evolutionRange === "30D" ? 30 : 90;
-    return evolutionData.slice(-limit);
+    return snapshotWindow(evolutionData, limit, new Date());
   }, [evolutionData, evolutionRange]);
 
   const evolutionDelta = useMemo(() => {
@@ -276,11 +286,11 @@ export function DashboardView({
 
   const emergencyPct = Math.min(
     100,
-    Math.max(0, (emergencyFund.monthsCovered / 6) * 100),
+    Math.max(0, ((emergencyFund.monthsCovered ?? 0) / 6) * 100),
   );
 
   const emergencyLabel =
-    emergencyFund.status === "CRITICAL"
+    emergencyFund.status === "INSUFFICIENT" ? "Histórico insuficiente" : emergencyFund.status === "CRITICAL"
       ? "Crítico (< 3 meses)"
       : emergencyFund.status === "BUILDING"
         ? "Em construção (3–6 meses)"
@@ -368,17 +378,140 @@ export function DashboardView({
 
   return (
     <div className="space-y-6">
+      {snapshotPending && <p role="status">Saldo salvo. Sincronize novamente para atualizar o histórico.</p>}
+      {/* Monthly Pulse (3 concise metrics) */}
+      <section className="grid min-[360px]:grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4">
+        <Link href={`/transacoes?personal=1&month=${kpis.month}&type=INCOME`} className="block group">
+          <Card className="h-full transition-colors duration-150 group-hover:border-gold/30">
+            <CardHeader className="flex flex-row items-center justify-between px-3.5 pb-1.5 sm:px-5">
+              <CardDescription className="text-xs">Receitas do Mês</CardDescription>
+              <ArrowUpRight className="h-4 w-4 shrink-0 text-emerald-500" />
+            </CardHeader>
+            <CardContent className="px-3.5 sm:px-5">
+              <div className="text-lg font-semibold tabular-nums text-emerald-500 sm:text-2xl">
+                {formatMoney(kpis.monthlyIncomeBrl)}
+              </div>
+              <p className="mt-1 text-[11px] text-muted-foreground">
+                Explicar este total →
+              </p>
+            </CardContent>
+          </Card>
+        </Link>
+
+        <Link href={`/transacoes?personal=1&month=${kpis.month}&type=EXPENSE`} className="block group">
+          <Card className="h-full transition-colors duration-150 group-hover:border-gold/30">
+            <CardHeader className="flex flex-row items-center justify-between px-3.5 pb-1.5 sm:px-5">
+              <CardDescription className="text-xs">Despesas do Mês</CardDescription>
+              <ArrowDownRight className="h-4 w-4 shrink-0 text-rose-500" />
+            </CardHeader>
+            <CardContent className="px-3.5 sm:px-5">
+              <div className="text-lg font-semibold tabular-nums text-rose-500 sm:text-2xl">
+                {formatMoney(kpis.monthlyExpenseBrl)}
+              </div>
+              <p className="mt-1 text-[11px] text-muted-foreground">
+                Explicar este total →
+              </p>
+            </CardContent>
+          </Card>
+        </Link>
+
+        <Link href="/gastos" className="group min-[360px]:col-span-2 block sm:col-span-1">
+          <Card className="h-full transition-colors duration-150 group-hover:border-gold/30">
+            <CardHeader className="flex flex-row items-center justify-between px-4 pb-1.5 sm:px-5">
+              <CardDescription className="text-xs">Taxa de Poupança</CardDescription>
+              <PiggyBank className="h-4 w-4 shrink-0 text-gold" />
+            </CardHeader>
+            <CardContent className="px-4 sm:px-5">
+              <div className="text-xl font-semibold tabular-nums sm:text-2xl">
+                {kpis.savingsRatePct === null ? "—" : formatPercent(kpis.savingsRatePct)}
+              </div>
+              <p className="mt-1 text-[11px] text-muted-foreground">
+                Saldo retido no mês →
+              </p>
+            </CardContent>
+          </Card>
+        </Link>
+      </section>
+
+      {goalsPreview ? (
+        <Card className="border-gold/25 bg-card">
+          <CardHeader className="flex flex-row items-center justify-between gap-2 pb-3">
+            <div>
+              <CardTitle className="flex items-center gap-2 text-base">
+                <Target className="h-4 w-4 text-gold" />
+                Metas &amp; Projetos
+              </CardTitle>
+              <CardDescription className="text-xs tabular-nums">
+                {goalsPreview.totalCount > 0
+                  ? `${formatMoney(goalsPreview.totalSavedBrl)} acumulados de ${formatMoney(goalsPreview.totalTargetBrl)} (${goalsPreview.overallProgressPct.toFixed(0)}%)`
+                  : "Planeje viagem, carro ou imóvel com aporte líquido por prazo"}
+              </CardDescription>
+            </div>
+            <Link
+              href="/metas"
+              className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-gold hover:underline"
+            >
+              <span>Gerenciar</span>
+              <ArrowRight className="h-3.5 w-3.5" />
+            </Link>
+          </CardHeader>
+          <CardContent>
+            {goalsPreview.items.length > 0 ? (
+              <div className="grid gap-3 sm:grid-cols-3">
+                {goalsPreview.items.map((goal) => (
+                  <Link
+                    key={goal.id}
+                    href="/metas"
+                    className="block space-y-2 rounded-xl border border-border/70 bg-secondary/30 p-3 transition-colors duration-150 hover:border-gold/35 hover:bg-secondary/50"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate text-sm font-medium">
+                        {goal.name}
+                      </span>
+                      <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
+                        {goal.status === "OVERDUE" ? "Vencida" : goal.monthsRemaining + "m"}
+                      </span>
+                    </div>
+                    <Progress value={goal.progressPct} className="h-1.5" />
+                    <div className="flex items-center justify-between text-[11px] text-muted-foreground tabular-nums">
+                      <span>{formatMoney(goal.currentSavedBrl)}</span>
+                      <span className="text-gold">
+                        {goal.status === "OVERDUE" ? "Replanejar" : goal.status === "COMPLETED"
+                          ? "100%"
+                          : `${formatMoney(goal.requiredMonthlyBrl)}/mês`}
+                      </span>
+                    </div>
+                  </Link>
+                ))}
+              </div>
+            ) : (
+              <Link
+                href="/metas"
+                className="flex items-center justify-between rounded-xl border border-dashed border-gold/35 bg-gold/5 px-4 py-3 text-xs transition-colors hover:bg-gold/10"
+              >
+                <span className="text-muted-foreground">
+                  Nenhuma meta criada ainda. Toque para simular viagem, carro ou entrada de imóvel.
+                </span>
+                <span className="shrink-0 font-semibold text-gold">
+                  Criar Meta →
+                </span>
+              </Link>
+            )}
+          </CardContent>
+        </Card>
+      ) : null}
+
       {/* Executive Hero Net Worth & Evolution Card */}
       <Card className="min-w-0 overflow-hidden border-gold/25 bg-card bg-[radial-gradient(ellipse_at_top_right,rgba(216,182,107,0.10),transparent_60%)]">
         <CardContent className="space-y-5 p-4 sm:p-6">
           <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
             <div className="space-y-1.5">
               <div className="text-[11px] font-medium uppercase tracking-[0.14em] text-gold/90">
-                Patrimônio Consolidado ({currency})
+                Patrimônio líquido pessoal ({currency})
               </div>
               <div className="flex flex-wrap items-baseline gap-3">
                 <h1 className="text-3xl font-semibold tracking-tight tabular-nums sm:text-4xl">
-                  {formatMoney(kpis.totalNetWorthBrl)}
+                  {kpis.complete ? formatMoney(kpis.totalNetWorthBrl) : "Conversão pendente"}
                 </h1>
                 {evolutionDelta ? (
                   <span
@@ -398,8 +531,9 @@ export function DashboardView({
               <p className="text-xs text-muted-foreground">
                 {evolutionDelta
                   ? `Evolução desde ${evolutionDelta.firstLabel}`
-                  : "Contas correntes + carteira consolidada"}
+                  : "Sem série comparável"}
               </p>
+              {kpis.complete && <p className="text-xs">Ativos {formatMoney(kpis.grossBrl)} · Passivos {formatMoney(kpis.liabilitiesBrl)}</p>}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -422,7 +556,7 @@ export function DashboardView({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
+          <div className="grid min-[360px]:grid-cols-2 gap-2.5 sm:gap-3">
             <Link
               href="/transacoes"
               className="group flex min-w-0 items-center justify-between gap-2 rounded-xl border bg-secondary/35 px-3.5 py-2.5 transition-colors duration-150 hover:border-gold/30 hover:bg-secondary/60"
@@ -430,10 +564,10 @@ export function DashboardView({
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
                   <Wallet className="h-3.5 w-3.5 shrink-0 text-gold/80" />
-                  <span className="truncate">Conta Corrente</span>
+                  <span className="truncate">Em conta</span>
                 </div>
-                <div className="mt-0.5 truncate text-sm font-semibold tabular-nums sm:text-base">
-                  {formatMoney(kpis.checkingBalanceBrl)}
+                <div className="mt-0.5 break-words text-sm font-semibold tabular-nums sm:text-base">
+                  {kpis.complete ? formatMoney(kpis.checkingBalanceBrl) : "Indisponível"}
                 </div>
               </div>
               <ArrowRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-gold" />
@@ -446,10 +580,10 @@ export function DashboardView({
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
                   <Landmark className="h-3.5 w-3.5 shrink-0 text-gold" />
-                  <span className="truncate">Total Investido</span>
+                  <span className="truncate">Investido</span>
                 </div>
-                <div className="mt-0.5 truncate text-sm font-semibold tabular-nums sm:text-base">
-                  {formatMoney(kpis.investedTotalBrl)}
+                <div className="mt-0.5 break-words text-sm font-semibold tabular-nums sm:text-base">
+                  {kpis.complete ? formatMoney(kpis.investedTotalBrl) : "Indisponível"}
                 </div>
               </div>
               <ArrowRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-gold" />
@@ -517,60 +651,6 @@ export function DashboardView({
         </CardContent>
       </Card>
 
-      {/* Monthly Pulse (3 concise metrics) */}
-      <section className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4">
-        <Link href="/gastos" className="block group">
-          <Card className="h-full transition-colors duration-150 group-hover:border-gold/30">
-            <CardHeader className="flex flex-row items-center justify-between px-3.5 pb-1.5 sm:px-5">
-              <CardDescription className="text-xs">Receitas do Mês</CardDescription>
-              <ArrowUpRight className="h-4 w-4 shrink-0 text-emerald-500" />
-            </CardHeader>
-            <CardContent className="px-3.5 sm:px-5">
-              <div className="text-lg font-semibold tabular-nums text-emerald-500 sm:text-2xl">
-                {formatMoney(kpis.monthlyIncomeBrl)}
-              </div>
-              <p className="mt-1 text-[11px] text-muted-foreground">
-                Ver Fluxo &amp; Orçamento →
-              </p>
-            </CardContent>
-          </Card>
-        </Link>
-
-        <Link href="/gastos" className="block group">
-          <Card className="h-full transition-colors duration-150 group-hover:border-gold/30">
-            <CardHeader className="flex flex-row items-center justify-between px-3.5 pb-1.5 sm:px-5">
-              <CardDescription className="text-xs">Despesas do Mês</CardDescription>
-              <ArrowDownRight className="h-4 w-4 shrink-0 text-rose-500" />
-            </CardHeader>
-            <CardContent className="px-3.5 sm:px-5">
-              <div className="text-lg font-semibold tabular-nums text-rose-500 sm:text-2xl">
-                {formatMoney(kpis.monthlyExpenseBrl)}
-              </div>
-              <p className="mt-1 text-[11px] text-muted-foreground">
-                Ver Fluxo &amp; Orçamento →
-              </p>
-            </CardContent>
-          </Card>
-        </Link>
-
-        <Link href="/gastos" className="group col-span-2 block sm:col-span-1">
-          <Card className="h-full transition-colors duration-150 group-hover:border-gold/30">
-            <CardHeader className="flex flex-row items-center justify-between px-4 pb-1.5 sm:px-5">
-              <CardDescription className="text-xs">Taxa de Poupança</CardDescription>
-              <PiggyBank className="h-4 w-4 shrink-0 text-gold" />
-            </CardHeader>
-            <CardContent className="px-4 sm:px-5">
-              <div className="text-xl font-semibold tabular-nums sm:text-2xl">
-                {formatPercent(kpis.savingsRatePct)}
-              </div>
-              <p className="mt-1 text-[11px] text-muted-foreground">
-                Saldo retido no mês →
-              </p>
-            </CardContent>
-          </Card>
-        </Link>
-      </section>
-
       {/* Emergency Fund Thermometer */}
       <Card>
         <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
@@ -592,6 +672,7 @@ export function DashboardView({
           </Badge>
         </CardHeader>
         <CardContent className="space-y-3">
+          {emergencyFund.monthsCovered === null ? <p className="text-sm text-muted-foreground">Confira despesas, cotações e pendências para calcular a cobertura.</p> : <>
           <Progress value={emergencyPct} className="h-3" />
           <div className="grid gap-2 text-sm sm:grid-cols-3">
             <div>
@@ -612,7 +693,7 @@ export function DashboardView({
                 {emergencyFund.monthsCovered.toFixed(1)} meses (meta: 6,0)
               </span>
             </div>
-          </div>
+          </div></>}
         </CardContent>
       </Card>
 
@@ -762,7 +843,7 @@ export function DashboardView({
                   {group.items.map((acc) => (
                     <div
                       key={acc.id}
-                      className="flex min-w-0 items-center justify-between gap-2.5 rounded-lg border p-3"
+                      className="flex min-w-0 flex-wrap items-center justify-between gap-2.5 rounded-lg border p-3"
                     >
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
@@ -775,6 +856,7 @@ export function DashboardView({
                         </div>
                         <div className="truncate text-xs text-muted-foreground">
                           {acc.name} • {ACCOUNT_TYPE_LABELS[acc.type]}
+                          <p>{acc.observedAt ? "Saldo em " + formatDateShortBr(acc.observedAt) : "Saldo sem data"}</p>
                         </div>
                       </div>
 
@@ -805,74 +887,6 @@ export function DashboardView({
       </Card>
 
       {/* Metas & Projetos Preview */}
-      {goalsPreview ? (
-        <Card className="border-gold/25 bg-card">
-          <CardHeader className="flex flex-row items-center justify-between gap-2 pb-3">
-            <div>
-              <CardTitle className="flex items-center gap-2 text-base">
-                <Target className="h-4 w-4 text-gold" />
-                Metas &amp; Projetos
-              </CardTitle>
-              <CardDescription className="text-xs tabular-nums">
-                {goalsPreview.totalCount > 0
-                  ? `${formatMoney(goalsPreview.totalSavedBrl)} acumulados de ${formatMoney(goalsPreview.totalTargetBrl)} (${goalsPreview.overallProgressPct.toFixed(0)}%)`
-                  : "Planeje viagem, carro ou imóvel com aporte líquido por prazo"}
-              </CardDescription>
-            </div>
-            <Link
-              href="/metas"
-              className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-gold hover:underline"
-            >
-              <span>Gerenciar</span>
-              <ArrowRight className="h-3.5 w-3.5" />
-            </Link>
-          </CardHeader>
-          <CardContent>
-            {goalsPreview.items.length > 0 ? (
-              <div className="grid gap-3 sm:grid-cols-3">
-                {goalsPreview.items.map((goal) => (
-                  <Link
-                    key={goal.id}
-                    href="/metas"
-                    className="block space-y-2 rounded-xl border border-border/70 bg-secondary/30 p-3 transition-colors duration-150 hover:border-gold/35 hover:bg-secondary/50"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="truncate text-sm font-medium">
-                        {goal.name}
-                      </span>
-                      <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
-                        {goal.monthsRemaining}m
-                      </span>
-                    </div>
-                    <Progress value={goal.progressPct} className="h-1.5" />
-                    <div className="flex items-center justify-between text-[11px] text-muted-foreground tabular-nums">
-                      <span>{formatMoney(goal.currentSavedBrl)}</span>
-                      <span className="text-gold">
-                        {goal.status === "COMPLETED"
-                          ? "100%"
-                          : `${formatMoney(goal.requiredMonthlyBrl)}/mês`}
-                      </span>
-                    </div>
-                  </Link>
-                ))}
-              </div>
-            ) : (
-              <Link
-                href="/metas"
-                className="flex items-center justify-between rounded-xl border border-dashed border-gold/35 bg-gold/5 px-4 py-3 text-xs transition-colors hover:bg-gold/10"
-              >
-                <span className="text-muted-foreground">
-                  Nenhuma meta criada ainda. Toque para simular viagem, carro ou entrada de imóvel.
-                </span>
-                <span className="shrink-0 font-semibold text-gold">
-                  Criar Meta →
-                </span>
-              </Link>
-            )}
-          </CardContent>
-        </Card>
-      ) : null}
-
       <CfoInsightsSection
         cfoInsight={cfoInsight}
         silentLeakAudit={silentLeakAudit}
@@ -925,7 +939,7 @@ export function DashboardView({
               <div className="space-y-1">
                 <label className="text-xs font-medium">Tipo</label>
                 <Select
-                  value={accType}
+                  disabled={!!editingAccId} value={accType}
                   onValueChange={(v) => setAccType(v as AccountType)}
                 >
                   <SelectTrigger>
@@ -944,7 +958,7 @@ export function DashboardView({
               <div className="space-y-1">
                 <label className="text-xs font-medium">Moeda</label>
                 <Select
-                  value={accCurrency}
+                  disabled={!!editingAccId} value={accCurrency}
                   onValueChange={(v) => setAccCurrency(v as "BRL" | "USD")}
                 >
                   <SelectTrigger>

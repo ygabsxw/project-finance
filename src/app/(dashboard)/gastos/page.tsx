@@ -2,7 +2,8 @@ import { AccountType } from "@prisma/client";
 import { redirect } from "next/navigation";
 import { ExpensesView } from "@/components/expenses/expenses-view";
 import { requireAuthorizedUser, UnauthorizedError } from "@/lib/auth-guard";
-import { toNumber } from "@/lib/engines/classifier";
+import { inBrl, monthStart, toNumber } from "@/lib/money";
+import { ledger, currentRate } from "@/lib/ledger";
 import { prisma } from "@/lib/prisma";
 
 export const dynamic = "force-dynamic";
@@ -17,43 +18,13 @@ export default async function ExpensesPage() {
     throw error;
   }
 
-  const [allAccounts, flowTransactions, latestSnapshot] = await Promise.all([
-    prisma.account.findMany({
-      orderBy: [{ institution: "asc" }, { name: "asc" }],
-    }),
-    prisma.transaction.findMany({
-      where: {
-        isInternalTransfer: false,
-        category: {
-          notIn: [
-            "Transferência Interna",
-            "Pagamento de Fatura",
-            "Same person transfer",
-          ],
-        },
-      },
-      include: {
-        account: {
-          select: {
-            name: true,
-            institution: true,
-            type: true,
-            ownership: true,
-            currency: true,
-          },
-        },
-      },
-      orderBy: { date: "desc" },
-    }),
-    prisma.netWorthSnapshot.findFirst({
-      orderBy: { date: "desc" },
-      select: { usdBrlRate: true },
-    }),
+  const now = new Date();
+  const [allAccounts, flow, usdBrlRate, budgets] = await Promise.all([
+    prisma.account.findMany({orderBy:[{institution:"asc"},{name:"asc"}]}),
+    ledger(monthStart(now,-5), monthStart(now,2), false),
+    currentRate(),
+    prisma.budgetLimit.findMany(),
   ]);
-
-  const usdBrlRate = latestSnapshot
-    ? toNumber(latestSnapshot.usdBrlRate)
-    : 5.7;
 
   const creditCards = allAccounts
     .filter((acc) => acc.type === AccountType.CREDIT_CARD)
@@ -61,7 +32,8 @@ export default async function ExpensesPage() {
       id: card.id,
       name: card.name,
       institution: card.institution,
-      balance: toNumber(card.balance),
+      balance: inBrl(card.balance,card.currency,usdBrlRate),
+      limitBrl:card.creditLimit && inBrl(card.creditLimit,card.currency,usdBrlRate),
       creditLimit:
         card.creditLimit !== null ? toNumber(card.creditLimit) : null,
       closingDay: card.closingDay,
@@ -76,9 +48,7 @@ export default async function ExpensesPage() {
       acc.monthlyAllowance !== null ? toNumber(acc.monthlyAllowance) : null;
     const allowanceBrl =
       rawAllowance !== null
-        ? acc.currency.toUpperCase() === "USD"
-          ? rawAllowance * usdBrlRate
-          : rawAllowance
+        ? inBrl(rawAllowance,acc.currency,usdBrlRate)
         : null;
 
     return {
@@ -94,15 +64,12 @@ export default async function ExpensesPage() {
 
   return (
     <ExpensesView
+      pending={flow.pending}
+      budgets={budgets.map(b=>({category:b.category,limit:toNumber(b.monthlyLimit)}))}
       accounts={accountProfiles}
       creditCards={creditCards}
-      transactions={flowTransactions.map((tx) => {
-        const rawAmount = Math.abs(toNumber(tx.amount));
-        const amountBrl =
-          tx.account.currency.toUpperCase() === "USD"
-            ? rawAmount * usdBrlRate
-            : rawAmount;
-
+      transactions={flow.rows.map((tx) => {
+        const {amountBrl, period} = tx;
         return {
           id: tx.id,
           accountId: tx.accountId,
@@ -112,7 +79,7 @@ export default async function ExpensesPage() {
           accountOwnership: tx.account.ownership,
           currency: tx.account.currency,
           dateIso: tx.date.toISOString(),
-          amountBrl,
+          amountBrl, period,
           type: tx.type,
           category: tx.category,
           description: tx.description,
