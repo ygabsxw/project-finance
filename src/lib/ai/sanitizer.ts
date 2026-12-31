@@ -1,5 +1,5 @@
 import type { RecurrenceType, TransactionType } from "@prisma/client";
-import { toNumber, type NumericLike } from "@/lib/engines/classifier";
+import { toNumber, type NumericLike } from "@/lib/money";
 
 const COMMERCIAL_HINT_REGEX =
   /\b(ltda|s\/a|sa|me|epp|eireli|comercio|servicos|banco|bank|ifood|uber|spotify|netflix|google|apple|amazon|mercado|supermercado|drogaria|farmacia|restaurante|padaria|cinemark|fapemig|store|shop|digital|club|assinatura)\b/i;

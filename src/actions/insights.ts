@@ -57,7 +57,7 @@ export async function generateMonthlyInsightAction(input?: unknown) {
 
 export async function runSilentLeakAuditAction() {
   await requireAuthorizedUser();
-  const result = await runSilentLeakAudit();
+  const result = await runSilentLeakAudit({ forceRefresh: true });
 
   revalidatePath("/");
   revalidatePath("/gastos");
@@ -103,7 +103,6 @@ export async function suggestAllocationTargetsAction(input: unknown) {
   const parsed = allocationSuggestInputSchema.parse(input);
   return suggestAllocationTargetsWithAi({
     riskProfile: parsed.riskProfile,
-    goalNote: parsed.goalNote,
   });
 }
 

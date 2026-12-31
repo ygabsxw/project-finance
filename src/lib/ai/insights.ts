@@ -1,5 +1,4 @@
 import {
-  AccountType,
   AssetClass,
   Prisma,
   RecurrenceType,
@@ -7,13 +6,15 @@ import {
 } from "@prisma/client";
 import YahooFinance from "yahoo-finance2";
 import { z } from "zod";
-import { generateStructuredWithFallback } from "@/lib/ai/provider";
-import { sanitizeObjectForAi, sanitizeTextForAi } from "@/lib/ai/sanitizer";
-import { toNumber } from "@/lib/engines/classifier";
+import { generateStructuredWithFallback, getCandidateModels } from "@/lib/ai/provider";
+import { loadCurrentAllocation } from "@/lib/ai/portfolio-allocation";
+import { clearCfoPayload, clearLeakPayload, financialRevision, readFinancialRevision } from "@/lib/ai/projections";
+import { sanitizeTextForAi } from "@/lib/ai/sanitizer";
+import { toNumber } from "@/lib/money";
+import { personalLedger } from "@/lib/ledger";
 import { fetchAssetFundamentals, fetchCryptoAssetScore } from "@/lib/engines/quant";
 import { ASSET_CLASS_LABELS } from "@/lib/format";
 import { getAllMarketIndicators } from "@/lib/integrations/macro-onchain";
-import { fetchUsdBrlRate } from "@/lib/integrations/market-data";
 import { prisma } from "@/lib/prisma";
 
 const yahooFinance = new YahooFinance({
@@ -26,7 +27,7 @@ const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 const NEWS_TRADFI_CACHE_KEY = "NEWS:PORTFOLIO:TRADFI";
 const NEWS_CRYPTO_CACHE_KEY = "NEWS:PORTFOLIO:CRYPTO";
-const OPPORTUNITY_CACHE_KEY = "RADAR:OPPORTUNITIES:V3";
+const OPPORTUNITY_CACHE_KEY = "RADAR:OPPORTUNITIES:V4";
 const MIN_OPPORTUNITY_SCORE = 50;
 const CRYPTO_OPPORTUNITY_CACHE_KEY = "RADAR:OPPORTUNITIES:CRYPTO";
 export const SILENT_LEAKS_CACHE_KEY = "AUDIT:SILENT_LEAKS";
@@ -60,13 +61,15 @@ const newsSentimentSchema = z.object({
 
 export interface MonthlyCfoMetrics {
   monthKey: string;
+  financialRevision?: string;
+  pendingTransactions?: number;
   incomeBrl: number;
   expenseBrl: number;
   netSavingsBrl: number;
-  savingsRatePct: number;
+  savingsRatePct: number | null;
   fixedExpenseBrl: number;
   variableExpenseBrl: number;
-  avg3mExpenseBrl: number;
+  avg3mExpenseBrl: number | null;
   expenseDeltaVs3mPct: number | null;
   transactionCount: number;
   topCategories: Array<{ category: string; totalBrl: number; sharePct: number }>;
@@ -108,6 +111,8 @@ export interface SilentLeakFinding {
 
 export interface SilentLeakAuditResult {
   generatedAt: string;
+  financialRevision?: string;
+  pendingTransactions?: number;
   windowDays: number;
   analyzedTransactions: number;
   totalEstimatedAnnualImpactBrl: number;
@@ -191,9 +196,16 @@ export function buildDeterministicCfoNarrative(metrics: MonthlyCfoMetrics): {
   watchOut: string;
   actionPlan: string;
 } {
+  if (metrics.pendingTransactions) {
+    return {
+      wentWell: "Os lançamentos elegíveis foram reunidos para conferência.",
+      watchOut: `O período tem ${metrics.pendingTransactions} lançamento(s) pendente(s). Os valores disponíveis são parciais.`,
+      actionPlan: "Resolva a conciliação e confira os valores em moeda estrangeira antes de concluir a revisão.",
+    };
+  }
   if (metrics.transactionCount === 0) {
     return {
-      wentWell: `Sem movimentações registradas para ${metrics.monthKey}; estrutura patrimonial preservada.`,
+      wentWell: `Sem lançamentos pessoais elegíveis em ${metrics.monthKey}.`,
       watchOut:
         "Não há lançamentos suficientes neste mês para comparar categorias ou tendência de gastos.",
       actionPlan:
@@ -202,14 +214,12 @@ export function buildDeterministicCfoNarrative(metrics: MonthlyCfoMetrics): {
   }
 
   const topCat = metrics.topCategories[0];
-  const savingsOk = metrics.savingsRatePct >= 20;
-
-  const wentWell = savingsOk
+  const wentWell = metrics.savingsRatePct !== null && metrics.savingsRatePct >= 20
     ? `Você fechou ${metrics.monthKey} com taxa de poupança de ${metrics.savingsRatePct.toFixed(1)}% (${formatBrl(metrics.netSavingsBrl)} poupados sobre ${formatBrl(metrics.incomeBrl)} de receita).`
     : `Você consolidou ${metrics.transactionCount} transações em ${metrics.monthKey}, mantendo visibilidade clara entre gastos fixos (${formatBrl(metrics.fixedExpenseBrl)}) e variáveis (${formatBrl(metrics.variableExpenseBrl)}).`;
 
   const deltaClause =
-    metrics.expenseDeltaVs3mPct !== null
+    metrics.expenseDeltaVs3mPct !== null && metrics.avg3mExpenseBrl !== null
       ? metrics.expenseDeltaVs3mPct > 10
         ? `As despesas totais (${formatBrl(metrics.expenseBrl)}) ficaram ${metrics.expenseDeltaVs3mPct.toFixed(1)}% acima da média dos últimos 3 meses (${formatBrl(metrics.avg3mExpenseBrl)}).`
         : `As despesas totais ficaram em ${formatBrl(metrics.expenseBrl)} (${metrics.expenseDeltaVs3mPct >= 0 ? "+" : ""}${metrics.expenseDeltaVs3mPct.toFixed(1)}% vs média trimestral).`
@@ -221,16 +231,22 @@ export function buildDeterministicCfoNarrative(metrics: MonthlyCfoMetrics): {
 
   const watchOut = `${deltaClause}${topCatClause}`;
 
-  const selicHint =
-    metrics.macro.selicAnnualPct !== null
-      ? ` Com Selic em ${metrics.macro.selicAnnualPct.toFixed(2)}% a.a., direcione sobras de caixa para liquidez diária ou classes abaixo da meta.`
-      : " Direcione qualquer excedente de conta corrente para classes abaixo da meta de alocação.";
-
+  const reference = metrics.macro.selicAnnualPct === null
+    ? ""
+    : ` Referência consultada no Banco Central ${metrics.macro.selicAnnualPct.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}% a.a. (Selic).`;
   const actionPlan = topCat
-    ? `Revise os maiores lançamentos em ${topCat.category} e defina um teto mensal 10% menor para elevar sua taxa de poupança.${selicHint}`
-    : `Mantenha o acompanhamento semanal dos gastos variáveis.${selicHint}`;
+    ? `Confira os maiores lançamentos em ${topCat.category} e avalie um limite compatível com os próximos compromissos.${reference}`
+    : `Mantenha o acompanhamento semanal dos gastos variáveis.${reference}`;
 
   return { wentWell, watchOut, actionPlan };
+}
+
+export async function cfoInsightIsCurrent(monthKey: string, summary: unknown): Promise<boolean> {
+  const savedRevision = readFinancialRevision(summary);
+  if (!savedRevision || !monthKeySchema.safeParse(monthKey).success) return false;
+  const { end, threeMonthsPriorStart } = parseMonthRange(monthKey);
+  const ledger = await personalLedger(threeMonthsPriorStart, end);
+  return savedRevision === financialRevision(ledger.rows, ledger.pending, monthKey);
 }
 
 /**
@@ -243,11 +259,15 @@ export async function generateMonthlyCfoInsight(
     options.monthKey ?? getDefaultPreviousMonthKey(),
   );
 
+  const { end, threeMonthsPriorStart } = parseMonthRange(monthKey);
+  const ledger = await personalLedger(threeMonthsPriorStart, end);
+  const revision = financialRevision(ledger.rows, ledger.pending, monthKey);
+
   if (!options.forceRefresh) {
     const existing = await prisma.monthlyInsight.findUnique({
       where: { monthKey },
     });
-    if (existing) {
+    if (existing && readFinancialRevision(existing.summaryJson) === revision) {
       return {
         cached: true,
         insight: {
@@ -264,21 +284,19 @@ export async function generateMonthlyCfoInsight(
     }
   }
 
-  const { start, end, threeMonthsPriorStart } = parseMonthRange(monthKey);
-
-  const [transactions, indicators] = await Promise.all([
-    prisma.transaction.findMany({
-      where: {
-        isInternalTransfer: false,
-        date: {
-          gte: threeMonthsPriorStart,
-          lt: end,
-        },
-      },
-      orderBy: { date: "asc" },
-    }),
-    getAllMarketIndicators().catch(() => null),
-  ]);
+  const transactions = ledger.rows;
+  const cachedMacro = await prisma.marketIndicatorCache.findUnique({
+    where: { key: "MACRO:BCB:V2" },
+    select: { payloadJson: true, expiresAt: true },
+  });
+  const macroSchema = z.object({
+    available: z.literal(true),
+    selicMetaPct: z.number().finite(),
+    ipca12mPct: z.number().finite(),
+  });
+  const macro = macroSchema.safeParse(
+    cachedMacro && cachedMacro.expiresAt > new Date() ? cachedMacro.payloadJson : null,
+  );
 
   let incomeBrl = 0;
   let expenseBrl = 0;
@@ -291,8 +309,8 @@ export async function generateMonthlyCfoInsight(
   const priorMonthTotals = new Map<string, number>();
 
   for (const tx of transactions) {
-    const absAmount = Math.abs(toNumber(tx.amount));
-    if (tx.date >= start && tx.date < end) {
+    const absAmount = tx.amountBrl;
+    if (tx.period === monthKey) {
       transactionCount += 1;
       if (tx.type === TransactionType.INCOME) {
         incomeBrl += absAmount;
@@ -323,26 +341,26 @@ export async function generateMonthlyCfoInsight(
           count: prevMerchant.count + 1,
         });
       }
-    } else if (tx.type === TransactionType.EXPENSE) {
-      const mKey = `${tx.date.getUTCFullYear()}-${String(tx.date.getUTCMonth() + 1).padStart(2, "0")}`;
-      priorMonthTotals.set(mKey, (priorMonthTotals.get(mKey) ?? 0) + absAmount);
+    } else {
+      const prior = priorMonthTotals.get(tx.period) ?? 0;
+      priorMonthTotals.set(tx.period, prior + (tx.type === TransactionType.EXPENSE ? absAmount : 0));
     }
   }
 
   const avg3mExpenseBrl =
-    priorMonthTotals.size > 0
+    priorMonthTotals.size === 3 && ledger.pending === 0
       ? Array.from(priorMonthTotals.values()).reduce((s, v) => s + v, 0) /
         priorMonthTotals.size
-      : 0;
+      : null;
 
   const expenseDeltaVs3mPct =
-    avg3mExpenseBrl > 0
+    avg3mExpenseBrl !== null && avg3mExpenseBrl > 0
       ? ((expenseBrl - avg3mExpenseBrl) / avg3mExpenseBrl) * 100
       : null;
 
   const netSavingsBrl = incomeBrl - expenseBrl;
   const savingsRatePct =
-    incomeBrl > 0 ? (netSavingsBrl / incomeBrl) * 100 : 0;
+    incomeBrl > 0 ? (netSavingsBrl / incomeBrl) * 100 : null;
 
   const topCategories = Array.from(categoryTotals.entries())
     .sort((a, b) => b[1] - a[1])
@@ -363,15 +381,17 @@ export async function generateMonthlyCfoInsight(
       count: stats.count,
     }));
 
-  const metrics: MonthlyCfoMetrics = sanitizeObjectForAi({
+  const metrics: MonthlyCfoMetrics = {
     monthKey,
+    financialRevision: revision,
+    pendingTransactions: ledger.pending,
     incomeBrl: Number(incomeBrl.toFixed(2)),
     expenseBrl: Number(expenseBrl.toFixed(2)),
     netSavingsBrl: Number(netSavingsBrl.toFixed(2)),
-    savingsRatePct: Number(savingsRatePct.toFixed(1)),
+    savingsRatePct: savingsRatePct === null ? null : Number(savingsRatePct.toFixed(1)),
     fixedExpenseBrl: Number(fixedExpenseBrl.toFixed(2)),
     variableExpenseBrl: Number(variableExpenseBrl.toFixed(2)),
-    avg3mExpenseBrl: Number(avg3mExpenseBrl.toFixed(2)),
+    avg3mExpenseBrl: avg3mExpenseBrl === null ? null : Number(avg3mExpenseBrl.toFixed(2)),
     expenseDeltaVs3mPct:
       expenseDeltaVs3mPct !== null
         ? Number(expenseDeltaVs3mPct.toFixed(1))
@@ -380,20 +400,16 @@ export async function generateMonthlyCfoInsight(
     topCategories,
     topMerchants,
     macro: {
-      selicAnnualPct: indicators?.macro.available
-        ? indicators.macro.selicMetaPct
-        : null,
-      ipca12mPct: indicators?.macro.available
-        ? indicators.macro.ipca12mPct
-        : null,
+      selicAnnualPct: macro.success ? macro.data.selicMetaPct : null,
+      ipca12mPct: macro.success ? macro.data.ipca12mPct : null,
     },
-  });
+  };
 
   const deterministic = buildDeterministicCfoNarrative(metrics);
   let narrative = deterministic;
   let modelUsed = "deterministic-ts";
 
-  if (transactionCount > 0) {
+  if (transactionCount > 0 && ledger.pending === 0) {
     const aiResult = await generateStructuredWithFallback({
       task: "CFO_REPORT",
       schema: cfoReportSchema,
@@ -403,7 +419,7 @@ export async function generateMonthlyCfoInsight(
         "NÃO invente números. Cite apenas valores presentes no JSON.",
         "Retorne exatamente 3 blocos práticos: wentWell (O que foi bem), watchOut (Pontos de atenção) e actionPlan (Plano de ação para o próximo mês).",
       ].join(" "),
-      prompt: `Analise o fechamento do mês ${monthKey}:\n${JSON.stringify(metrics)}`,
+      prompt: JSON.stringify(clearCfoPayload(metrics)),
       maxOutputTokens: 900,
     });
 
@@ -596,23 +612,45 @@ export function detectSilentLeaks(
  * Runs a 90-day audit over expenses to uncover price creep, frequent small leaks,
  * and stacked subscriptions, enriched by AI summary when configured, and caches it 7 days.
  */
-export async function runSilentLeakAudit(): Promise<SilentLeakAuditResult> {
-  const windowDays = 90;
-  const cutoff = new Date(Date.now() - windowDays * 24 * 60 * 60 * 1000);
+const LEAK_WINDOW_DAYS = 90;
+async function loadLeakAuditLedger(now = new Date()) {
+  const cutoff = new Date(now);
+  cutoff.setUTCHours(0, 0, 0, 0);
+  cutoff.setUTCDate(cutoff.getUTCDate() - LEAK_WINDOW_DAYS + 1);
+  const end = new Date(now);
+  end.setUTCHours(0, 0, 0, 0);
+  end.setUTCDate(end.getUTCDate() + 1);
+  const ledger = await personalLedger(cutoff, end);
+  const rows = ledger.rows.filter((tx) => tx.type === TransactionType.EXPENSE);
+  return { rows, pending: ledger.pending };
+}
 
-  const rawTx = await prisma.transaction.findMany({
-    where: {
-      isInternalTransfer: false,
-      type: TransactionType.EXPENSE,
-      date: { gte: cutoff },
-    },
-    orderBy: { date: "asc" },
-  });
+export async function silentLeakAuditIsCurrent(payload: unknown): Promise<boolean> {
+  const savedRevision = readFinancialRevision(payload);
+  if (!savedRevision) return false;
+  const ledger = await loadLeakAuditLedger();
+  return savedRevision === financialRevision(ledger.rows, ledger.pending, "active-leak-window-v1");
+}
+
+export async function runSilentLeakAudit(
+  options: { forceRefresh?: boolean } = {},
+): Promise<SilentLeakAuditResult> {
+  const { rows: rawTx, pending } = await loadLeakAuditLedger();
+  const revision = financialRevision(rawTx, pending, "active-leak-window-v1");
+
+  if (!options.forceRefresh) {
+    const existing = await prisma.marketIndicatorCache.findUnique({
+      where: { key: SILENT_LEAKS_CACHE_KEY },
+    });
+    if (existing && existing.expiresAt > new Date() && readFinancialRevision(existing.payloadJson) === revision) {
+      return existing.payloadJson as unknown as SilentLeakAuditResult;
+    }
+  }
 
   const normalizedTx: LeakAuditInputTransaction[] = rawTx.map((tx) => ({
     id: tx.id,
     date: tx.date,
-    amount: toNumber(tx.amount),
+    amount: tx.amountBrl,
     category: tx.category,
     description: tx.description,
     isRecurring: tx.isRecurring,
@@ -638,14 +676,17 @@ export async function runSilentLeakAudit(): Promise<SilentLeakAuditResult> {
 
   let modelUsed = "deterministic-ts";
 
-  if (findings.length > 0) {
-    const sanitizedPayload = sanitizeObjectForAi({
-      totalEstimatedAnnualImpactBrl,
-      findings,
-    });
+  if (pending > 0) {
+    headline = "Auditoria parcial de despesas recorrentes";
+    summary = `A base tem ${pending} lançamento(s) pendente(s). Confira as pendências para concluir a auditoria.`;
+  } else if (normalizedTx.length === 0) {
+    headline = "Histórico de despesas insuficiente";
+    summary = "Registre ou concilie despesas pessoais para conferir as recorrências do período.";
+  } else if (findings.length > 0) {
+    const sanitizedPayload = clearLeakPayload({ totalEstimatedAnnualImpactBrl, findings });
 
     const aiResult = await generateStructuredWithFallback({
-      task: "CFO_REPORT",
+      task: "LEAK_AUDIT",
       schema: leakAuditAiSchema,
       system: [
         "Você é um auditor financeiro pessoal brasileiro.",
@@ -665,7 +706,9 @@ export async function runSilentLeakAudit(): Promise<SilentLeakAuditResult> {
 
   const result: SilentLeakAuditResult = {
     generatedAt: new Date().toISOString(),
-    windowDays,
+    financialRevision: revision,
+    pendingTransactions: pending,
+    windowDays: LEAK_WINDOW_DAYS,
     analyzedTransactions: normalizedTx.length,
     totalEstimatedAnnualImpactBrl,
     headline,
@@ -964,16 +1007,13 @@ async function buildNewsRadarForClasses(params: {
   let modelUsed = "deterministic-ts";
 
   if (items.length > 0) {
-    const compactBatch = sanitizeObjectForAi(
-      items.map((item) => ({
-        id: item.id,
-        symbol: item.matchedSymbol,
-        title: item.title,
-      })),
-    );
+    const compactBatch = items.map((item, index) => ({
+      id: String(index + 1),
+      title: sanitizeTextForAi(item.title).slice(0, 240),
+    }));
 
     const aiResult = await generateStructuredWithFallback({
-      task: "BATCH_CLASSIFY",
+      task: "NEWS_SENTIMENT",
       schema: newsSentimentSchema,
       system: [
         "Você analisa manchetes financeiras em inglês ou português para os ativos de uma carteira.",
@@ -986,8 +1026,8 @@ async function buildNewsRadarForClasses(params: {
     if (aiResult.ok) {
       modelUsed = aiResult.modelUsed;
       const byId = new Map(aiResult.data.items.map((entry) => [entry.id, entry]));
-      for (const item of items) {
-        const enriched = byId.get(item.id);
+      for (const [index, item] of items.entries()) {
+        const enriched = byId.get(String(index + 1));
         if (enriched) {
           item.sentiment = enriched.sentiment;
           item.note = enriched.note;
@@ -1131,50 +1171,8 @@ function normalizeTargetsTo100(
  */
 export async function suggestAllocationTargetsWithAi(params: {
   riskProfile: RiskProfile;
-  goalNote?: string;
 }): Promise<AllocationSuggestionResult> {
-  const [assets, checkingAccounts, usdBrlRate, indicators] = await Promise.all([
-    prisma.asset.findMany(),
-    prisma.account.findMany({
-      where: { type: AccountType.CHECKING },
-      select: { balance: true, currency: true },
-    }),
-    fetchUsdBrlRate().catch(() => 5.7),
-    getAllMarketIndicators().catch(() => null),
-  ]);
-
-  const classTotals = new Map<AssetClass, number>();
-  for (const cls of Object.values(AssetClass)) {
-    classTotals.set(cls, 0);
-  }
-
-  const checkingBrl = checkingAccounts.reduce((sum, acc) => {
-    const bal = Math.max(0, toNumber(acc.balance));
-    return sum + (acc.currency.toUpperCase() === "USD" ? bal * usdBrlRate : bal);
-  }, 0);
-  classTotals.set(AssetClass.CASH, checkingBrl);
-
-  for (const asset of assets) {
-    const val = Math.max(
-      0,
-      toNumber(asset.quantity) * toNumber(asset.currentPrice),
-    );
-    const valBrl = asset.currency.toUpperCase() === "USD" ? val * usdBrlRate : val;
-    classTotals.set(
-      asset.assetClass,
-      (classTotals.get(asset.assetClass) ?? 0) + valBrl,
-    );
-  }
-
-  const totalBrl = Array.from(classTotals.values()).reduce((s, v) => s + v, 0);
-  const currentBreakdownPct = Object.fromEntries(
-    Object.values(AssetClass).map((cls) => [
-      cls,
-      totalBrl > 0
-        ? Number((((classTotals.get(cls) ?? 0) / totalBrl) * 100).toFixed(1))
-        : 0,
-    ]),
-  );
+  const indicators = await getAllMarketIndicators().catch(() => null);
 
   // Deterministic macro-aware baseline by risk profile
   const baselineByProfile: Record<RiskProfile, Record<AssetClass, number>> = {
@@ -1239,13 +1237,16 @@ export async function suggestAllocationTargetsWithAi(params: {
     riskProfile: params.riskProfile,
     targets: baselineTargets,
     rationaleByClass: deterministicRationale,
-    summary: `Sugestão ${params.riskProfile.toLowerCase()} calibrada ao cenário macro atual${macroSelic !== null ? ` (Selic ${macroSelic.toFixed(2)}%)` : ""}, somando exatamente 100%.`,
+    summary: `Cenário de referência para o perfil ${params.riskProfile.toLowerCase()} com metas que somam 100%.`,
     modelUsed: "deterministic-ts",
   };
 
-  const contextPayload = sanitizeObjectForAi({
+  if (getCandidateModels("PORTFOLIO_ALLOCATION", true).length === 0) return fallbackResult;
+  const currentBreakdownPct = await loadCurrentAllocation();
+  if (!currentBreakdownPct) return fallbackResult;
+
+  const contextPayload = {
     riskProfile: params.riskProfile,
-    goalNote: params.goalNote?.trim() || "Construção equilibrada de patrimônio",
     currentBreakdownPct,
     macro: {
       selicPct: macroSelic,
@@ -1261,10 +1262,10 @@ export async function suggestAllocationTargetsWithAi(params: {
         : null,
     },
     classLabels: ASSET_CLASS_LABELS,
-  });
+  };
 
   const aiResult = await generateStructuredWithFallback({
-    task: "CFO_REPORT",
+    task: "PORTFOLIO_ALLOCATION",
     schema: aiAllocationSchema,
     system: [
       "Você é um estrategista quantitativo de alocação de ativos falando em português do Brasil.",

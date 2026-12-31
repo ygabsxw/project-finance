@@ -1,11 +1,14 @@
 "use client";
 
+import Link from "next/link";
 import { Loader2, RotateCcw, Send, Sparkles, Wrench, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
+import { limitChatContext, MAX_CHAT_MESSAGE_LENGTH } from "@/lib/ai/chat-context";
+import { AI_PROVIDER_LABELS, type AiProviderId } from "@/lib/ai/purposes";
 
 interface ChatMessage {
   id: string;
@@ -13,6 +16,7 @@ interface ChatMessage {
   content: string;
   modelUsed?: string;
   toolsUsed?: string[];
+  sources?: Array<{ label: string; href: string }>;
 }
 
 const STARTER_PROMPTS = [
@@ -27,19 +31,22 @@ const TOOL_LABELS: Record<string, string> = {
   getPortfolioAllocation: "Alocação da Carteira",
   searchTransactions: "Busca de Transações",
   getMacroAndCryptoIndicators: "Macro & Cripto",
+  getFinancialGoals: "Metas",
 };
 
 interface PortfolioChatDrawerProps {
   open?: boolean;
   onOpenChange?: (next: boolean) => void;
   hideFloatingButton?: boolean;
+  providers: AiProviderId[];
 }
 
 export function PortfolioChatDrawer({
   open: controlledOpen,
   onOpenChange,
   hideFloatingButton = false,
-}: PortfolioChatDrawerProps = {}) {
+  providers,
+}: PortfolioChatDrawerProps) {
   const [internalOpen, setInternalOpen] = useState(false);
   const open = controlledOpen ?? internalOpen;
   const setOpen = (next: boolean | ((prev: boolean) => boolean)) => {
@@ -50,11 +57,25 @@ export function PortfolioChatDrawer({
       setInternalOpen(resolved);
     }
   };
+  const [selectedProvider, setSelectedProvider] = useState<AiProviderId | null>(null);
+  const provider = selectedProvider ?? providers[0];
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputValue, setInputValue] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const closeRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const previousFocus = document.activeElement;
+    closeRef.current?.focus();
+    return () => {
+      if (previousFocus instanceof HTMLElement && previousFocus.isConnected) {
+        previousFocus.focus();
+      }
+    };
+  }, [open]);
 
   useEffect(() => {
     if (open) {
@@ -75,7 +96,7 @@ export function PortfolioChatDrawer({
 
   async function sendMessage(text: string) {
     const trimmed = text.trim();
-    if (!trimmed || isLoading) {
+    if (!provider || !providers.includes(provider) || !trimmed || isLoading) {
       return;
     }
 
@@ -87,6 +108,7 @@ export function PortfolioChatDrawer({
     };
 
     const nextMessages = [...messages, userMessage];
+    setSelectedProvider(provider);
     setMessages(nextMessages);
     setInputValue("");
     setIsLoading(true);
@@ -98,37 +120,41 @@ export function PortfolioChatDrawer({
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          messages: nextMessages.map((msg) => ({
-            role: msg.role,
-            content: msg.content,
-          })),
+          provider,
+          messages: limitChatContext(nextMessages),
         }),
       });
-
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-      }
 
       const data = (await response.json()) as {
         reply?: string;
         modelUsed?: string;
         toolsUsed?: string[];
+        sources?: ChatMessage["sources"];
+        error?: string;
       };
+      if (!response.ok || !data.reply) {
+        if (response.status === 401) {
+          throw new Error("Sua sessão expirou. Entre novamente para usar o chat.");
+        }
+        throw new Error(data.error ?? "Não foi possível obter resposta do assistente.");
+      }
 
       const assistantMessage: ChatMessage = {
         id: `assistant-${Date.now()}`,
         role: "assistant",
-        content:
-          data.reply ?? "Não foi possível obter resposta do assistente.",
+        content: data.reply,
         modelUsed: data.modelUsed,
         toolsUsed: data.toolsUsed ?? [],
+        sources: data.sources ?? [],
       };
 
       setMessages((prev) => [...prev, assistantMessage]);
-    } catch {
-      setErrorMessage(
-        "Não foi possível enviar a pergunta ao Chat IA. Tente novamente.",
-      );
+    } catch (error) {
+      setMessages(messages);
+      setInputValue(trimmed);
+      setErrorMessage(error instanceof Error
+        ? error.message
+        : "Falha no envio. Sua pergunta foi preservada para tentar novamente.");
     } finally {
       setIsLoading(false);
     }
@@ -143,6 +169,7 @@ export function PortfolioChatDrawer({
     setMessages([]);
     setErrorMessage(null);
     setInputValue("");
+    setSelectedProvider(null);
   }
 
   return (
@@ -163,19 +190,20 @@ export function PortfolioChatDrawer({
                   Vault AI
                 </h2>
                 <p className="text-[11px] text-muted-foreground">
-                  Consultor financeiro com dados reais via SQL
+                  Assistente da carteira
                 </p>
               </div>
             </div>
 
             <div className="flex items-center gap-1">
-              {messages.length > 0 ? (
+              {messages.length > 0 || errorMessage ? (
                 <Button
                   type="button"
                   variant="ghost"
                   size="icon"
                   className="h-8 w-8 text-muted-foreground hover:text-foreground"
                   onClick={handleReset}
+                  disabled={isLoading}
                   title="Nova conversa"
                   aria-label="Reiniciar conversa"
                 >
@@ -188,6 +216,7 @@ export function PortfolioChatDrawer({
                 size="icon"
                 className="h-8 w-8 text-muted-foreground hover:text-foreground"
                 onClick={() => setOpen(false)}
+                ref={closeRef}
                 aria-label="Fechar Vault AI"
               >
                 <X className="h-4 w-4" />
@@ -195,12 +224,31 @@ export function PortfolioChatDrawer({
             </div>
           </div>
 
+          <div className="space-y-2 border-b bg-card px-4 py-3 text-xs text-muted-foreground">
+            {provider ? (
+              <>
+                <label htmlFor="vault-ai-provider" className="block font-medium text-foreground">Destino da conversa</label>
+                <select
+                  id="vault-ai-provider"
+                  value={provider}
+                  onChange={(event) => setSelectedProvider(providers.find((id) => id === event.target.value) ?? null)}
+                  disabled={messages.length > 0 || isLoading}
+                  className="max-w-full rounded-md border bg-background px-2 py-1.5 text-foreground"
+                >
+                  {providers.map((id) => <option key={id} value={id}>{AI_PROVIDER_LABELS[id]}</option>)}
+                </select>
+                <p>Ao enviar, o provedor escolhido recebe seu texto, parte da conversa e os resultados resumidos das consultas. Evite inserir dados pessoais. Reinicie a conversa para mudar de destino.</p>
+              </>
+            ) : (
+              <p>O envio externo está desabilitado ou indisponível para o chat. Os relatórios locais continuam disponíveis.</p>
+            )}
+          </div>
+
           <div className="flex-1 space-y-4 overflow-y-auto p-4">
-            {messages.length === 0 ? (
+            {provider && messages.length === 0 ? (
               <div className="space-y-3">
                 <div className="rounded-lg border bg-muted/40 p-3 text-xs text-muted-foreground">
-                  Pergunte sobre gastos por categoria, busca em transações
-                  sanitizadas, alocação vs metas ou termômetro macro e cripto.
+                  Pergunte sobre gastos por categoria, lançamentos, metas, alocação ou indicadores de mercado.
                 </div>
 
                 <div className="space-y-2">
@@ -241,6 +289,17 @@ export function PortfolioChatDrawer({
                   {msg.content}
                 </div>
 
+                {msg.sources && msg.sources.length > 0 ? (
+                  <ul aria-label="Conferir dados no Vault" className="space-y-1 px-1 text-xs">
+                    {msg.sources.map((source) => (
+                      <li key={source.href}>
+                        <Link href={source.href} onClick={() => setOpen(false)} className="text-gold underline underline-offset-2">
+                          {source.label}
+                        </Link>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
                 {msg.role === "assistant" &&
                 (msg.modelUsed ||
                   (msg.toolsUsed && msg.toolsUsed.length > 0)) ? (
@@ -276,7 +335,7 @@ export function PortfolioChatDrawer({
             ) : null}
 
             {errorMessage ? (
-              <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+              <div role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
                 {errorMessage}
               </div>
             ) : null}
@@ -292,14 +351,15 @@ export function PortfolioChatDrawer({
               value={inputValue}
               onChange={(e) => setInputValue(e.target.value)}
               placeholder="Ex.: Quanto gastei com Delivery este mês?"
-              disabled={isLoading}
-              maxLength={1500}
+              aria-label="Sua pergunta"
+              disabled={!provider || isLoading}
+              maxLength={MAX_CHAT_MESSAGE_LENGTH}
               className="text-base sm:text-sm"
             />
             <Button
               type="submit"
               size="icon"
-              disabled={isLoading || !inputValue.trim()}
+              disabled={!provider || isLoading || !inputValue.trim()}
               aria-label="Enviar pergunta"
             >
               <Send className="h-4 w-4" />
