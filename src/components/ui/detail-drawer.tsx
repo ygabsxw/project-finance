@@ -3,14 +3,24 @@
 import { Dialog as Primitive } from "radix-ui";
 import type { ReactNode } from "react";
 
-export function DetailDrawer({ children, onClose, title, restoreFocus }: {
+export function DetailDrawer({
+  children,
+  onClose,
+  title,
+  restoreFocus,
+}: {
   children: ReactNode;
   onClose: () => void;
   title: string;
   restoreFocus: () => void;
 }) {
   return (
-    <Primitive.Root open onOpenChange={(open) => { if (!open) onClose(); }}>
+    <Primitive.Root
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
       <Primitive.Portal>
         <Primitive.Overlay className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px]" />
         <Primitive.Content

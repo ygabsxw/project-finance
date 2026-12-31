@@ -20,8 +20,8 @@ export default async function ExpensesPage() {
 
   const now = new Date();
   const [allAccounts, flow, usdBrlRate, budgets] = await Promise.all([
-    prisma.account.findMany({orderBy:[{institution:"asc"},{name:"asc"}]}),
-    ledger(monthStart(now,-5), monthStart(now,2), false),
+    prisma.account.findMany({ orderBy: [{ institution: "asc" }, { name: "asc" }] }),
+    ledger(monthStart(now, -5), monthStart(now, 2), false),
     currentRate(),
     prisma.budgetLimit.findMany(),
   ]);
@@ -32,10 +32,9 @@ export default async function ExpensesPage() {
       id: card.id,
       name: card.name,
       institution: card.institution,
-      balance: hasKnownBalance(card) ? inBrl(card.balance,card.currency,usdBrlRate) : null,
-      limitBrl:card.creditLimit && inBrl(card.creditLimit,card.currency,usdBrlRate),
-      creditLimit:
-        card.creditLimit !== null ? toNumber(card.creditLimit) : null,
+      balance: hasKnownBalance(card) ? inBrl(card.balance, card.currency, usdBrlRate) : null,
+      limitBrl: card.creditLimit && inBrl(card.creditLimit, card.currency, usdBrlRate),
+      creditLimit: card.creditLimit !== null ? toNumber(card.creditLimit) : null,
       closingDay: card.closingDay,
       dueDay: card.dueDay,
       currency: card.currency,
@@ -44,12 +43,8 @@ export default async function ExpensesPage() {
     }));
 
   const accountProfiles = allAccounts.map((acc) => {
-    const rawAllowance =
-      acc.monthlyAllowance !== null ? toNumber(acc.monthlyAllowance) : null;
-    const allowanceBrl =
-      rawAllowance !== null
-        ? inBrl(rawAllowance,acc.currency,usdBrlRate)
-        : null;
+    const rawAllowance = acc.monthlyAllowance !== null ? toNumber(acc.monthlyAllowance) : null;
+    const allowanceBrl = rawAllowance !== null ? inBrl(rawAllowance, acc.currency, usdBrlRate) : null;
 
     return {
       id: acc.id,
@@ -65,11 +60,11 @@ export default async function ExpensesPage() {
   return (
     <ExpensesView
       pending={flow.pending}
-      budgets={budgets.map(b=>({category:b.category,limit:toNumber(b.monthlyLimit)}))}
+      budgets={budgets.map((b) => ({ category: b.category, limit: toNumber(b.monthlyLimit) }))}
       accounts={accountProfiles}
       creditCards={creditCards}
       transactions={flow.rows.map((tx) => {
-        const {amountBrl, period} = tx;
+        const { amountBrl, period } = tx;
         return {
           id: tx.id,
           accountId: tx.accountId,
@@ -79,7 +74,8 @@ export default async function ExpensesPage() {
           accountOwnership: tx.account.ownership,
           currency: tx.account.currency,
           dateIso: tx.date.toISOString(),
-          amountBrl, period,
+          amountBrl,
+          period,
           type: tx.type,
           category: tx.category,
           description: tx.description,

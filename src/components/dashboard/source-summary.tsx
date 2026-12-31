@@ -3,29 +3,100 @@ import { z } from "zod";
 import { formatDateBr } from "@/lib/format";
 import type { SyncRun } from "@prisma/client";
 
-const status = { SUCCESS:"Concluída", PARTIAL:"Parcial", FAILED:"Falhou", DISABLED:"Desabilitada", STALE:"Atrasada", RUNNING:"Em andamento" };
-const stages = z.record(z.object({state:z.enum(["SUCCESS","PARTIAL","FAILED","DISABLED","STALE"]),durationMs:z.number(),pages:z.number().optional(),missingPrices:z.number().optional()}));
-const labels:Record<string,string> = {pluggy:"Open Finance",binance:"Binance",market:"Mercado",cryptoQuotes:"Cripto",snapshot:"Patrimônio",reports:"Relatórios",ai:"IA"};
+const status = {
+  SUCCESS: "Concluída",
+  PARTIAL: "Parcial",
+  FAILED: "Falhou",
+  DISABLED: "Desabilitada",
+  STALE: "Atrasada",
+  RUNNING: "Em andamento",
+};
+const stages = z.record(
+  z.object({
+    state: z.enum(["SUCCESS", "PARTIAL", "FAILED", "DISABLED", "STALE"]),
+    durationMs: z.number(),
+    pages: z.number().optional(),
+    missingPrices: z.number().optional(),
+  }),
+);
+const labels: Record<string, string> = {
+  pluggy: "Open Finance",
+  binance: "Binance",
+  market: "Mercado",
+  cryptoQuotes: "Cripto",
+  snapshot: "Patrimônio",
+  reports: "Relatórios",
+  ai: "IA",
+};
 
-export function SourceSummary({run,pending, stale, reference}: {run:SyncRun|null;pending:number;stale:boolean;reference:{rate:number; date:Date}|null}) {
+export function SourceSummary({
+  run,
+  pending,
+  stale,
+  reference,
+}: {
+  run: SyncRun | null;
+  pending: number;
+  stale: boolean;
+  reference: { rate: number; date: Date } | null;
+}) {
   const parsed = stages.safeParse(run?.stages);
   const delayed = run && Date.now() - +run.startedAt > 12 * 3600000;
-  return <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card p-4 text-sm">
-    <details className="min-w-0">
-      <summary className="cursor-pointer font-medium">Fontes · {run ? (delayed ? "Atrasadas" : status[run.state as keyof typeof status] ?? "Verificar") : "Sem sincronização"}</summary>
-      <div className="mt-2 space-y-1 text-xs text-muted-foreground">
-        {run && <p>Última tentativa em {run.startedAt.toLocaleString("pt-BR")} · Use Sincronizar para tentar novamente.</p>}
-        {parsed.success && Object.entries(parsed.data).map(([name,stage])=><p key={name}>{labels[name] ?? name} · {status[stage.state]} · {stage.durationMs} ms {stage.pages != null && `· ${stage.pages} pág.`} {stage.missingPrices ? `· ${stage.missingPrices} sem preço` : ""}</p>)}
-        <p>{reference ? `USD/BRL ${reference.rate.toFixed(4)} em ${formatDateBr(reference.date)}` : "Câmbio indisponível ou desatualizado"}</p>
-        <p>Saldos declarados não são atualizados por lançamentos manuais. Confira as diferenças no fechamento.</p>
+  return (
+    <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card p-4 text-sm">
+      <details className="min-w-0">
+        <summary className="cursor-pointer font-medium">
+          Fontes ·{" "}
+          {run
+            ? delayed
+              ? "Atrasadas"
+              : (status[run.state as keyof typeof status] ?? "Verificar")
+            : "Sem sincronização"}
+        </summary>
+        <div className="mt-2 space-y-1 text-xs text-muted-foreground">
+          {run && (
+            <p>
+              Última tentativa em {run.startedAt.toLocaleString("pt-BR")} · Use Sincronizar para tentar
+              novamente.
+            </p>
+          )}
+          {parsed.success &&
+            Object.entries(parsed.data).map(([name, stage]) => (
+              <p key={name}>
+                {labels[name] ?? name} · {status[stage.state]} · {stage.durationMs} ms{" "}
+                {stage.pages != null && `· ${stage.pages} pág.`}{" "}
+                {stage.missingPrices ? `· ${stage.missingPrices} sem preço` : ""}
+              </p>
+            ))}
+          <p>
+            {reference
+              ? `USD/BRL ${reference.rate.toFixed(4)} em ${formatDateBr(reference.date)}`
+              : "Câmbio indisponível ou desatualizado"}
+          </p>
+          <p>
+            Saldos declarados não são atualizados por lançamentos manuais. Confira as diferenças no
+            fechamento.
+          </p>
+        </div>
+      </details>
+      <div className="flex flex-wrap gap-4 text-sm text-gold">
+        <Link href="/revisao">
+          {pending ? `${pending} ${pending === 1 ? "pendência" : "pendências"} no fluxo` : "Revisão"}
+        </Link>
+        <Link href="/fechamento">Fechar mês</Link>
+        <Link href="/planejamento">Próximos 30 dias</Link>
       </div>
-    </details>
-    <div className="flex flex-wrap gap-4 text-sm text-gold">
-      <Link href="/revisao">{pending ? `${pending} ${pending===1?"pendência":"pendências"} no fluxo` : "Revisão"}</Link>
-      <Link href="/fechamento">Fechar mês</Link>
-      <Link href="/planejamento">Próximos 30 dias</Link>
-    </div>
-    {pending > 0 && <p className="w-full text-xs">Fluxo parcial nos últimos seis meses. Valores sem liquidação, câmbio ou confirmação ficam fora dos totais.</p>}
-    {stale && <p className="w-full text-xs">Diagnóstico desatualizado. Atualize a análise após as últimas alterações.</p>}
-  </section>;
+      {pending > 0 && (
+        <p className="w-full text-xs">
+          Fluxo parcial nos últimos seis meses. Valores sem liquidação, câmbio ou confirmação ficam fora dos
+          totais.
+        </p>
+      )}
+      {stale && (
+        <p className="w-full text-xs">
+          Diagnóstico desatualizado. Atualize a análise após as últimas alterações.
+        </p>
+      )}
+    </section>
+  );
 }

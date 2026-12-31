@@ -3,6 +3,8 @@ import { getVaultSession } from "@/lib/auth-session";
 import { createClient } from "@/lib/supabase/server";
 import { SecondFactorForm } from "./second-factor-form";
 
+export const dynamic = "force-dynamic";
+
 export default async function SecondFactorPage() {
   const supabase = await createClient();
   const session = await getVaultSession(supabase);

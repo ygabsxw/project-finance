@@ -19,21 +19,26 @@ export const currentRate = cache(async function currentRate() {
 });
 
 export const flowWhere = {
-  isInternalTransfer: false, category: { notIn: internalCategories },
+  isInternalTransfer: false,
+  category: { notIn: internalCategories },
   reconciliation: { in: ["CONFIRMED", "PENDING"] },
 } satisfies Prisma.TransactionWhereInput;
 
 export async function ledger(from: Date, until: Date, personal = true) {
   const transactions = await prisma.transaction.findMany({
     where: {
-      ...flowWhere, ...(personal ? {account: {ownership: "PERSONAL"}} : {}),
-      date: {gte: monthStart(from, -1), lt: until},
+      ...flowWhere,
+      ...(personal ? { account: { ownership: "PERSONAL" } } : {}),
+      date: { gte: monthStart(from, -1), lt: until },
     },
-    include: {account: true}, orderBy: [{date: "desc"}, {id:"asc"}],
+    include: { account: true },
+    orderBy: [{ date: "desc" }, { id: "asc" }],
   });
-  const possibleDuplicates = transactions.some(tx=>["SHORTCUT","OFX","CSV"].includes(tx.source)) ? await reopenedIds() : new Set<string>();
+  const possibleDuplicates = transactions.some((tx) => ["SHORTCUT", "OFX", "CSV"].includes(tx.source))
+    ? await reopenedIds()
+    : new Set<string>();
   let pending = 0;
-  const rows = transactions.flatMap(tx => {
+  const rows = transactions.flatMap((tx) => {
     const effectiveDate = competence(tx.date, tx.type, tx.category, tx.account.ownership);
     if (effectiveDate < from || effectiveDate >= until) return [];
     const amountBrl = bookedBrl(tx);
