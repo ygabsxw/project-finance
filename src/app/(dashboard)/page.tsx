@@ -115,8 +115,13 @@ export default async function DashboardHomePage() {
       0,
     ),
   });
-  const checkingBalanceBrl = worth.checkingBrl;
-  const investedTotalBrl = portfolio.grossBrl;
+  const checking = accounts.filter((account) => account.type === "CHECKING");
+  const checkingBalanceBrl = computeNetWorthBreakdown(checking, [], rate).complete ? worth.checkingBrl : null;
+  const investedTotalBrl = portfolio.complete ? portfolio.grossBrl : null;
+  const accountsComplete = computeNetWorthBreakdown(accounts, [], rate).complete;
+  const unpriced = portfolio.complete ? [] : assets
+    .filter((asset) => !computeNetWorthBreakdown([], [asset], rate).complete)
+    .map((asset) => asset.symbol);
   const totalNetWorthBrl = worth.totalBrl;
   const cashflowByMonth = new Map<string, { label: string; incomeBrl: number; expenseBrl: number }>();
   for (const tx of transactions) {
@@ -332,6 +337,8 @@ export default async function DashboardHomePage() {
         kpis={{
           month,
           complete: worth.complete,
+          showSubtotal: accountsComplete && unpriced.length > 0 && unpriced.length < assets.length,
+          unpriced,
           grossBrl: worth.grossBrl,
           liabilitiesBrl: worth.liabilitiesBrl,
           totalNetWorthBrl,

@@ -74,6 +74,30 @@ async function main() {
   );
   assert.equal(complete.complete, true);
   if (complete.complete) assert.equal(complete.balances.get("BTC")?.toString(), "0.03");
+  const spotUsd = { asset: "USDT", free: "2", locked: "1" };
+  const marker = { asset: "LDUSDT", free: "0.00000001", locked: "0" };
+  const inventory = (wallet: unknown, spot = marker) => readBinanceInventory(async (path) => {
+    if (path === "/sapi/v3/asset/getUserAsset") {
+      if (wallet === null) throw new Error("wallet offline");
+      return wallet;
+    }
+    if (path.endsWith("/account")) return { balances: [spotUsd, spot] };
+    return path.includes("/flexible/")
+      ? { total: 1, rows: [{ asset: "USDT", productId: "flex", totalAmount: marker.free }] }
+      : { total: 0, rows: [] };
+  });
+  const mirrored = await inventory([spotUsd]);
+  assert(mirrored.complete);
+  assert.equal(mirrored.balances.get("USDT")?.toFixed(8), "3.00000001");
+  assert.equal(mirrored.balances.has("LDUSDT"), false);
+  for (const wallet of [null, [], [spotUsd, marker], [spotUsd, spotUsd], [{ ...spotUsd, free: "3" }], [{}]]) {
+    const ambiguous = await inventory(wallet);
+    assert(ambiguous.complete && ambiguous.balances.has("LDUSDT"));
+  }
+  for (const other of [{ ...marker, free: "2" }, { ...marker, locked: "1" }, { ...marker, asset: "LDABC" }]) {
+    const distinct = await inventory([spotUsd], other);
+    assert(distinct.complete && distinct.balances.has(other.asset));
+  }
   for (const free of ["0.00000000", "0.01"]) {
     const spot = await readBinanceInventory(async (path) =>
       path.endsWith("/account")

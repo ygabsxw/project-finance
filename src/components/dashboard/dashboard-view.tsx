@@ -130,8 +130,10 @@ export interface DashboardViewProps {
     grossBrl: number;
     liabilitiesBrl: number;
     totalNetWorthBrl: number;
-    checkingBalanceBrl: number;
-    investedTotalBrl: number;
+    showSubtotal: boolean;
+    unpriced: string[];
+    checkingBalanceBrl: number | null;
+    investedTotalBrl: number | null;
     monthlyIncomeBrl: number | null;
     monthlyExpenseBrl: number | null;
     savingsRatePct: number | null;
@@ -507,13 +509,13 @@ export function DashboardView({
           <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
             <div className="space-y-1.5">
               <div className="text-[11px] font-medium uppercase tracking-[0.14em] text-gold/90">
-                Patrimônio líquido pessoal ({currency})
+                {kpis.showSubtotal ? "Patrimônio líquido parcial" : "Patrimônio líquido pessoal"} ({currency})
               </div>
               <div className="flex flex-wrap items-baseline gap-3">
                 <h1 className="text-3xl font-semibold tracking-tight tabular-nums sm:text-4xl">
-                  {kpis.complete ? formatMoney(kpis.totalNetWorthBrl) : "Dados incompletos"}
+                  {kpis.complete || kpis.showSubtotal ? formatMoney(kpis.totalNetWorthBrl) : "Avaliação pendente"}
                 </h1>
-                {evolutionDelta ? (
+                {kpis.complete && evolutionDelta ? (
                   <span
                     className={
                       evolutionDelta.isUp
@@ -529,7 +531,11 @@ export function DashboardView({
                 ) : null}
               </div>
               <p className="text-xs text-muted-foreground">
-                {evolutionDelta
+                {!kpis.complete
+                  ? kpis.unpriced.length
+                    ? `Falta cotação ou câmbio para ${kpis.unpriced.join(", ")}.`
+                    : "Falta saldo ou câmbio de uma conta pessoal."
+                  : evolutionDelta
                   ? `Evolução desde ${evolutionDelta.firstLabel}`
                   : "Sem série comparável"}
               </p>
@@ -567,7 +573,7 @@ export function DashboardView({
                   <span className="truncate">Em conta</span>
                 </div>
                 <div className="mt-0.5 break-words text-sm font-semibold tabular-nums sm:text-base">
-                  {kpis.complete ? formatMoney(kpis.checkingBalanceBrl) : "Indisponível"}
+                  {kpis.checkingBalanceBrl !== null ? formatMoney(kpis.checkingBalanceBrl) : "Indisponível"}
                 </div>
               </div>
               <ArrowRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-gold" />
@@ -583,7 +589,7 @@ export function DashboardView({
                   <span className="truncate">Investido</span>
                 </div>
                 <div className="mt-0.5 break-words text-sm font-semibold tabular-nums sm:text-base">
-                  {kpis.complete ? formatMoney(kpis.investedTotalBrl) : "Indisponível"}
+                  {kpis.investedTotalBrl !== null ? formatMoney(kpis.investedTotalBrl) : "Indisponível"}
                 </div>
               </div>
               <ArrowRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-gold" />

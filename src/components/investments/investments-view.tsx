@@ -221,6 +221,11 @@ export function InvestmentsView({
     return Number.isFinite(value) ? formatMoney(value, currency) : "Indisponível";
   }
 
+  function positionValue(asset: EnrichedAssetRow) {
+    if (Number.isFinite(asset.totalBrl)) return formatMoney(asset.totalBrl);
+    return asset.currentPrice > 0 ? nativeMoney(asset.totalNative, asset.currency) : "Sem cotação";
+  }
+
   function nativeMoney(value: number, currency: string) {
     if (privacyMode) return "•••••";
     if (currency !== "BRL" && currency !== "USD") return `${value.toLocaleString("pt-BR")} ${currency}`;
@@ -522,16 +527,16 @@ export function InvestmentsView({
                     <div className="flex shrink-0 items-center gap-2">
                       <div className="text-right">
                         <div className="text-sm font-semibold tabular-nums">
-                          {moneyOrUnavailable(asset.totalBrl)}
+                          {positionValue(asset)}
                         </div>
                         <div
                           className={cn(
                             "text-[11px] font-medium tabular-nums",
-                            isPositive ? "text-emerald-500" : "text-rose-500",
+                            !asset.performance ? "text-muted-foreground" : isPositive ? "text-emerald-500" : "text-rose-500",
                           )}
                         >
                           {asset.performance && isPositive ? "+" : ""}
-                          {asset.performance ? formatPercent(asset.performance.returnPct) : "Sem base de custo"}
+                          {asset.performance ? formatPercent(asset.performance.returnPct) : asset.costKnown ? "Avaliação pendente" : "Sem base de custo"}
                         </div>
                       </div>
                       <ChevronRight className="h-4 w-4 text-muted-foreground/50" />
@@ -618,7 +623,7 @@ export function InvestmentsView({
                         </TableCell>
                         <TableCell className="px-2.5 text-right font-mono text-xs tabular-nums">
                           {asset.quantity.toLocaleString("pt-BR", {
-                            maximumFractionDigits: 6,
+                            maximumFractionDigits: 8,
                           })}
                         </TableCell>
                         <TableCell className="hidden px-2.5 text-right text-sm tabular-nums md:table-cell">
@@ -628,12 +633,12 @@ export function InvestmentsView({
                           {asset.currentPrice > 0 ? nativeMoney(asset.currentPrice, asset.currency) : "Indisponível"}
                         </TableCell>
                         <TableCell className="px-2.5 text-right font-semibold tabular-nums">
-                          {moneyOrUnavailable(asset.totalBrl)}
+                          {positionValue(asset)}
                         </TableCell>
                         <TableCell
                           className={cn(
                             "px-2.5 text-right text-sm font-medium tabular-nums",
-                            isPositive ? "text-emerald-500" : "text-rose-500",
+                            !asset.performance ? "text-muted-foreground" : isPositive ? "text-emerald-500" : "text-rose-500",
                           )}
                         >
                           <div>
@@ -642,7 +647,7 @@ export function InvestmentsView({
                           </div>
                           <div className="text-xs">
                             {asset.performance && isPositive ? "+" : ""}
-                            {asset.performance ? formatPercent(asset.performance.returnPct) : "Sem base de custo"}
+                            {asset.performance ? formatPercent(asset.performance.returnPct) : asset.costKnown ? "Avaliação pendente" : "Sem base de custo"}
                           </div>
                         </TableCell>
                         <TableCell className="px-2.5 text-right text-sm tabular-nums">
@@ -1313,7 +1318,7 @@ export function InvestmentsView({
                 Posição Atual
               </p>
               <div className="mt-1 text-2xl font-semibold tracking-tight tabular-nums">
-                {moneyOrUnavailable(detailAsset.totalBrl)}
+                {positionValue(detailAsset)}
               </div>
               <p className="mt-1 text-xs text-muted-foreground">
                 {detailAsset.performance
@@ -1352,7 +1357,7 @@ export function InvestmentsView({
                 </div>
                 <div className="mt-0.5 font-mono text-xs font-medium tabular-nums">
                   {detailAsset.quantity.toLocaleString("pt-BR", {
-                    maximumFractionDigits: 6,
+                    maximumFractionDigits: 8,
                   })}
                 </div>
               </div>

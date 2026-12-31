@@ -53,6 +53,8 @@ const binanceAccountSchema = z.object({
   balances: z.array(spotBalanceSchema),
   updateTime: z.number().positive().optional(),
 });
+const userAssetPath = "/sapi/v3/asset/getUserAsset";
+const walletAssetsSchema = z.array(spotBalanceSchema).min(1);
 
 const flexibleSchema = z.object({ productId: z.string().min(1), asset: symbolSchema, totalAmount: quantitySchema });
 const lockedSchema = z.object({ positionId: z.union([z.number().int(), z.string().min(1)]), asset: symbolSchema, amount: quantitySchema });
@@ -97,6 +99,8 @@ async function fetchBinanceSigned(
   const signature = signBinanceQuery(serialized.toString(), apiSecret);
   serialized.set("signature", signature);
   const response = await fetch(`https://api.binance.com${path}?${serialized.toString()}`, {
+    // Binance exposes this signed, read-only wallet query via POST.
+    method: path === userAssetPath ? "POST" : "GET",
     headers: { "X-MBX-APIKEY": apiKey },
     signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
     redirect: "error",
@@ -218,7 +222,30 @@ export async function readBinanceInventory(
   const add = (symbol: string, quantity: Prisma.Decimal) => {
     if (quantity.gt(0)) balances.set(symbol, (balances.get(symbol) ?? new Prisma.Decimal(0)).plus(quantity));
   };
-  for (const row of spot.value.balances) add(row.asset, row.free.plus(row.locked));
+  const positiveSpot = spot.value.balances.filter((row) => row.free.gt(0) || row.locked.gt(0));
+  const ld = positiveSpot.filter((row) => row.asset === "LDUSDT");
+  const earnUsdt = flexible.value.records.filter((row) => row.asset === "USDT");
+  let mirrored = false;
+  // An account line can mirror Flexible Earn. Never infer this from the LD
+  // prefix, a small amount, or equality alone. Require a second wallet view.
+  if (ld.length === 1 && ld[0].locked.isZero() && earnUsdt.length === 1 &&
+      ld[0].free.eq(earnUsdt[0].totalAmount)) {
+    const wallet = await read(userAssetPath).then((data) => walletAssetsSchema.parse(data)).catch(() => null);
+    if (wallet) {
+      const bySymbol = new Map(wallet.map((row) => [row.asset, row]));
+      const others = positiveSpot.filter((row) => row.asset !== "LDUSDT");
+      mirrored = !bySymbol.has("LDUSDT") && bySymbol.size === wallet.length &&
+        new Set(others.map((row) => row.asset)).size === others.length &&
+        others.length === wallet.length && others.every((row) => {
+          const match = bySymbol.get(row.asset);
+          return match && match.free.eq(row.free) && match.locked.eq(row.locked);
+        });
+    }
+  }
+  for (const row of positiveSpot) {
+    if (mirrored && row.asset === "LDUSDT") continue;
+    add(row.asset, row.free.plus(row.locked));
+  }
   for (const row of flexible.value.records) add(row.asset, row.totalAmount);
   for (const row of locked.value.records) add(row.asset, row.amount);
   return { complete: true as const, pages, balances };
