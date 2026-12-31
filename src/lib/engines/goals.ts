@@ -1,4 +1,6 @@
 import { AssetClass, GoalCategory } from "@prisma/client";
+import { getRegressiveIrRate, netFixedIncomeAnnualPct } from "./fixed-income";
+export { getRegressiveIrRate } from "./fixed-income";
 import type { AllMarketIndicators } from "@/lib/integrations/macro-onchain";
 
 export const GOAL_CATEGORY_LABELS: Record<GoalCategory, string> = {
@@ -11,7 +13,7 @@ export const GOAL_CATEGORY_LABELS: Record<GoalCategory, string> = {
 };
 
 export type GoalHorizonBucket = "SHORT" | "MEDIUM" | "LONG";
-export type GoalStatus = "COMPLETED" | "ON_TRACK" | "ATTENTION" | "BEHIND";
+export type GoalStatus = "COMPLETED" | "ON_TRACK" | "ATTENTION" | "BEHIND" | "OVERDUE";
 
 export const GOAL_HORIZON_LABELS: Record<GoalHorizonBucket, string> = {
   SHORT: "Curto Prazo (≤ 12 meses)",
@@ -28,6 +30,7 @@ export interface GoalAssetLinkInput {
   institution: string;
   currency: "BRL" | "USD";
   totalValueNative: number;
+  valuationMissing?: boolean;
   allocationPct: number;
 }
 
@@ -89,6 +92,7 @@ export interface EvaluatedGoal {
   zeroYieldMonthlyContribution: number;
   monthlyYieldSavings: number;
   status: GoalStatus;
+  valuationMissing: boolean;
   notes: string | null;
   assetLinks: Array<
     GoalAssetLinkInput & {
@@ -105,10 +109,11 @@ export interface GoalsOverviewResult {
   totalTargetBrl: number;
   overallProgressPct: number;
   totalRequiredMonthlyBrl: number;
-  estimatedMonthlySurplusBrl: number;
-  cashflowFeasible: boolean;
+  estimatedMonthlySurplusBrl: number | null;
+  cashflowFeasible: boolean | null;
   earmarkedPortfolioBrl: number;
   freePortfolioBrl: number;
+  ratesMissing: boolean;
   ratesUsed: {
     selicPct: number;
     cdiPct: number;
@@ -118,22 +123,15 @@ export interface GoalsOverviewResult {
   };
 }
 
-export function getRegressiveIrRate(days: number): number {
-  if (days <= 180) return 0.225;
-  if (days <= 360) return 0.2;
-  if (days <= 720) return 0.175;
-  return 0.15;
-}
-
 function convertCurrency(
   amount: number,
   fromCurrency: "BRL" | "USD",
   toCurrency: "BRL" | "USD",
-  usdBrlRate: number,
+  usdBrlRate: number | null,
 ): number {
   if (fromCurrency === toCurrency) return amount;
-  const safeRate = usdBrlRate > 0 ? usdBrlRate : 5.7;
-  return fromCurrency === "USD" ? amount * safeRate : amount / safeRate;
+  if (usdBrlRate === null || usdBrlRate <= 0) return 0;
+  return fromCurrency === "USD" ? amount * usdBrlRate : amount / usdBrlRate;
 }
 
 export function extractGoalBenchmarkRates(
@@ -147,8 +145,8 @@ export function extractGoalBenchmarkRates(
     ? indicators.macro.ipca12mPct
     : 4.5;
   const tesouroIpcaRealPct =
-    indicators?.tesouroDireto?.ipcaPlusRatePct ?? 7.2;
-  const usTbillPct = indicators?.usTreasury?.tbill3mPct ?? 4.3;
+    indicators?.tesouroDireto?.ipcaPlusRatePct ?? 6.4;
+  const usTbillPct = indicators?.usTreasury?.available ? indicators.usTreasury.tbill3mPct : 4.5;
 
   return {
     selicPct,
@@ -156,6 +154,9 @@ export function extractGoalBenchmarkRates(
     ipcaPct,
     tesouroIpcaRealPct,
     usTbillPct,
+    macroObserved: Boolean(indicators?.macro.available),
+    treasuryObserved: Boolean(indicators?.tesouroDireto?.available && indicators.tesouroDireto.ipcaPlusRatePct !== null),
+    usdObserved: Boolean(indicators?.usTreasury?.available),
   };
 }
 
@@ -291,7 +292,7 @@ function buildGoalRecommendation(params: {
       irRatePct: 15,
       taxNote: "Ganho de capital/rendimentos no exterior sujeitos a 15% anual (Lei 14.754).",
       netAnnualReturnPct,
-      benchmarkLabel: `T-Bill US ~${rates.usTbillPct.toFixed(2)}% a.a.`,
+      benchmarkLabel: `T-Bill US ${rates.usdObserved ? "de referência" : "hipotético"} ~${rates.usTbillPct.toFixed(2)}% a.a.`,
       cdbNetAnnualPct: null,
       lciEquivalentAnnualPct: null,
     };
@@ -299,11 +300,11 @@ function buildGoalRecommendation(params: {
 
   const irRate = getRegressiveIrRate(daysRemaining);
   const irRatePct = Number((irRate * 100).toFixed(1));
-  const cdb100NetAnnual = rates.cdiPct * (1 - irRate);
+  const cdb100NetAnnual = netFixedIncomeAnnualPct(rates.cdiPct, daysRemaining);
   const lci92Annual = rates.cdiPct * 0.92;
 
   if (horizon === "SHORT" || category === GoalCategory.EMERGENCY) {
-    const useLci = daysRemaining >= 180 && lci92Annual > cdb100NetAnnual;
+    const useLci = category !== GoalCategory.EMERGENCY && daysRemaining >= 270 && lci92Annual > cdb100NetAnnual;
     const netAnnualReturnPct = Number(
       (useLci ? lci92Annual : cdb100NetAnnual).toFixed(2),
     );
@@ -314,11 +315,11 @@ function buildGoalRecommendation(params: {
       strategyTitle:
         category === GoalCategory.EMERGENCY
           ? "Liquidez Imediata & Preservação"
-          : "Curto Prazo • Zero Marcação a Mercado",
+          : "Curto prazo • Liquidez antes do vencimento",
       recommendedMix:
         category === GoalCategory.EMERGENCY
           ? "100% Tesouro Selic ou CDB Liquidez Diária (≥ 100% CDI)"
-          : daysRemaining >= 180
+          : daysRemaining >= 270
             ? "LCI/LCA Isenta (≥ 92% CDI) casada com a data ou Tesouro Selic / CDB Diário"
             : "100% Tesouro Selic ou CDB Liquidez Diária (≥ 100% CDI)",
       rationale:
@@ -328,11 +329,11 @@ function buildGoalRecommendation(params: {
       glidePathWarning: null,
       irRatePct,
       taxNote:
-        daysRemaining >= 180
+        daysRemaining >= 270
           ? `IR regressivo de ${irRatePct}% no CDB (${cdb100NetAnnual.toFixed(2)}% líq.) vs. LCI/LCA isenta (${lci92Annual.toFixed(2)}% a 92% CDI).`
-          : `Prazo abaixo de 180d: IR regressivo é ${irRatePct}% (carência mínima de LCI/LCA costuma ser 9–12 meses).`,
+          : `O cenário usa CDB com IR de ${irRatePct}%. Confira a carência de cada produto.`,
       netAnnualReturnPct,
-      benchmarkLabel: `CDI ${rates.cdiPct.toFixed(2)}% a.a.`,
+      benchmarkLabel: `CDI ${rates.macroObserved ? "estimado" : "hipotético"} ${rates.cdiPct.toFixed(2)}% a.a.`,
       cdbNetAnnualPct: Number(cdb100NetAnnual.toFixed(2)),
       lciEquivalentAnnualPct: Number(lci92Annual.toFixed(2)),
     };
@@ -342,8 +343,8 @@ function buildGoalRecommendation(params: {
     const ipcaNominalGross =
       ((1 + rates.ipcaPct / 100) * (1 + rates.tesouroIpcaRealPct / 100) - 1) *
       100;
-    const ipcaNet = ipcaNominalGross * (1 - irRate);
-    const cdb110Net = rates.cdiPct * 1.1 * (1 - irRate);
+    const ipcaNet = netFixedIncomeAnnualPct(ipcaNominalGross, daysRemaining);
+    const cdb110Net = netFixedIncomeAnnualPct(rates.cdiPct * 1.1, daysRemaining);
     const blendNet = Number((0.65 * Math.max(cdb110Net, lci92Annual) + 0.35 * ipcaNet).toFixed(2));
 
     return {
@@ -361,7 +362,7 @@ function buildGoalRecommendation(params: {
       irRatePct,
       taxNote: `Alíquota regressiva de ${irRatePct}% sobre CDB/Tesouro; LCI/LCA isentas seguem competitivas acima de 85% do CDI.`,
       netAnnualReturnPct: blendNet,
-      benchmarkLabel: `CDI ${rates.cdiPct.toFixed(2)}% • IPCA+${rates.tesouroIpcaRealPct.toFixed(1)}%`,
+      benchmarkLabel: `CDI ${rates.macroObserved ? "estimado" : "hipotético"} ${rates.cdiPct.toFixed(2)}% • IPCA+${rates.tesouroIpcaRealPct.toFixed(1)}% ${rates.treasuryObserved ? "de referência" : "hipotético"}`,
       cdbNetAnnualPct: Number(cdb110Net.toFixed(2)),
       lciEquivalentAnnualPct: Number(lci92Annual.toFixed(2)),
     };
@@ -370,9 +371,9 @@ function buildGoalRecommendation(params: {
   // LONG (> 48m)
   const ipcaNominalGross =
     ((1 + rates.ipcaPct / 100) * (1 + rates.tesouroIpcaRealPct / 100) - 1) * 100;
-  const ipcaNet = ipcaNominalGross * 0.85;
-  const cdiNet = rates.cdiPct * 0.85;
-  const equityExpectedNet = ipcaNominalGross * 0.85 + 1.5;
+  const ipcaNet = netFixedIncomeAnnualPct(ipcaNominalGross, daysRemaining);
+  const cdiNet = netFixedIncomeAnnualPct(rates.cdiPct, daysRemaining);
+  const equityExpectedNet = netFixedIncomeAnnualPct(ipcaNominalGross, daysRemaining) + 1.5;
   const blendNet = Number(
     (0.45 * ipcaNet + 0.25 * cdiNet + 0.3 * equityExpectedNet).toFixed(2),
   );
@@ -390,15 +391,15 @@ function buildGoalRecommendation(params: {
     irRatePct: 15,
     taxNote: "Faixa mínima de IR (15%) para renda fixa acima de 720 dias.",
     netAnnualReturnPct: blendNet,
-    benchmarkLabel: `IPCA+${rates.tesouroIpcaRealPct.toFixed(1)}% • CDI ${rates.cdiPct.toFixed(2)}%`,
-    cdbNetAnnualPct: Number((rates.cdiPct * 0.85).toFixed(2)),
+    benchmarkLabel: `IPCA+${rates.tesouroIpcaRealPct.toFixed(1)}% ${rates.treasuryObserved ? "de referência" : "hipotético"} • CDI ${rates.cdiPct.toFixed(2)}%`,
+    cdbNetAnnualPct: Number((netFixedIncomeAnnualPct(rates.cdiPct, daysRemaining)).toFixed(2)),
     lciEquivalentAnnualPct: Number(lci92Annual.toFixed(2)),
   };
 }
 
 export function evaluateFinancialGoal(params: {
   goal: FinancialGoalInput;
-  usdBrlRate: number;
+  usdBrlRate: number | null;
   indicators: AllMarketIndicators | null;
   now?: Date;
 }): EvaluatedGoal {
@@ -414,10 +415,11 @@ export function evaluateFinancialGoal(params: {
 
   const targetDate = new Date(goal.targetDateIso);
   const daysRemaining = Math.max(
-    1,
+    0,
     Math.ceil((targetDate.getTime() - now.getTime()) / 86_400_000),
   );
-  const monthsRemaining = Math.max(1, Math.round(daysRemaining / 30.4375));
+  const overdue = targetDate < now;
+  const monthsRemaining = overdue ? 0 : Math.max(1, Math.ceil(daysRemaining / 30.4375));
 
   const inflationAnnualPct = goal.adjustForInflation
     ? goal.currency === "USD"
@@ -429,6 +431,8 @@ export function evaluateFinancialGoal(params: {
       ? baseTargetAmount * Math.pow(1 + inflationAnnualPct / 100, daysRemaining / 365)
       : baseTargetAmount;
 
+  const valuationMissing = goal.assetLinks.some((link) => link.valuationMissing ||
+    (link.currency !== goal.currency && link.totalValueNative > 0 && !usdBrlRate));
   const assetLinks = goal.assetLinks.map((link) => {
     const rawAllocatedNative =
       link.totalValueNative * (Math.min(100, Math.max(0, link.allocationPct)) / 100);
@@ -467,7 +471,7 @@ export function evaluateFinancialGoal(params: {
   });
 
   const { requiredMonthly, zeroYieldMonthly, monthlyYieldSavings } =
-    computeRequiredMonthlyContribution({
+    overdue ? { requiredMonthly: 0, zeroYieldMonthly: 0, monthlyYieldSavings: 0 } : computeRequiredMonthlyContribution({
       currentSaved: currentSavedAmount,
       effectiveTarget: effectiveTargetAmount,
       netAnnualReturnPct: recommendation.netAnnualReturnPct,
@@ -483,6 +487,8 @@ export function evaluateFinancialGoal(params: {
   let status: GoalStatus = "ON_TRACK";
   if (remainingAmount <= 0.01) {
     status = "COMPLETED";
+  } else if (overdue) {
+    status = "OVERDUE";
   } else if (
     goal.monthlyContributionPlan !== null &&
     goal.monthlyContributionPlan > 0
@@ -494,7 +500,7 @@ export function evaluateFinancialGoal(params: {
     } else {
       status = "BEHIND";
     }
-  } else if (monthsRemaining <= 3 && progressPct < 60) {
+  } else if (requiredMonthly > 0.01) {
     status = "ATTENTION";
   }
 
@@ -545,6 +551,7 @@ export function evaluateFinancialGoal(params: {
     zeroYieldMonthlyContribution: zeroYieldMonthly,
     monthlyYieldSavings,
     status,
+    valuationMissing,
     notes: goal.notes,
     assetLinks,
     recommendation,
@@ -554,10 +561,11 @@ export function evaluateFinancialGoal(params: {
 export function evaluateGoalsOverview(params: {
   goals: FinancialGoalInput[];
   totalPortfolioBrl: number;
-  estimatedMonthlySurplusBrl: number;
-  usdBrlRate: number;
+  estimatedMonthlySurplusBrl: number | null;
+  usdBrlRate: number | null;
   indicators: AllMarketIndicators | null;
   now?: Date;
+  portfolioValuationMissing?: boolean;
 }): GoalsOverviewResult {
   const ratesUsed = extractGoalBenchmarkRates(params.indicators);
   const evaluated = params.goals
@@ -603,9 +611,12 @@ export function evaluateGoalsOverview(params: {
     params.totalPortfolioBrl - earmarkedPortfolioBrl,
   );
 
-  const cashflowFeasible =
-    totalRequiredMonthlyBrl <= 0 ||
-    params.estimatedMonthlySurplusBrl >= totalRequiredMonthlyBrl * 0.95;
+  const ratesMissing = Boolean(params.portfolioValuationMissing) || evaluated.some((goal) =>
+    goal.valuationMissing || (!params.usdBrlRate && (goal.currency === "USD" ||
+      goal.assetLinks.some((asset) => asset.currency === "USD" && asset.totalValueNative > 0))));
+  const cashflowFeasible = ratesMissing || params.estimatedMonthlySurplusBrl === null
+    ? null
+    : params.estimatedMonthlySurplusBrl >= totalRequiredMonthlyBrl;
 
   return {
     goals: evaluated,
@@ -613,10 +624,35 @@ export function evaluateGoalsOverview(params: {
     totalTargetBrl,
     overallProgressPct,
     totalRequiredMonthlyBrl,
-    estimatedMonthlySurplusBrl: Math.max(0, params.estimatedMonthlySurplusBrl),
+    estimatedMonthlySurplusBrl: params.estimatedMonthlySurplusBrl === null
+      ? null : Math.max(0, params.estimatedMonthlySurplusBrl),
     cashflowFeasible,
     earmarkedPortfolioBrl,
     freePortfolioBrl,
+    ratesMissing,
     ratesUsed,
   };
+}
+
+/** Scenario in BRL with one shared monthly budget, applied in priority order. */
+export function compareGoalPriorities(
+  goals: ReadonlyArray<Pick<EvaluatedGoal, "id" | "currentSavedBrl" | "effectiveTargetBrl">>,
+  monthlyBudgetBrl: number,
+) {
+  const cents = (amount: number) => Math.max(0, Math.round(amount * 100));
+  const budget = Number.isFinite(monthlyBudgetBrl) && monthlyBudgetBrl <= 1_000_000_000 ? cents(monthlyBudgetBrl) : 0;
+  let monthsElapsed = 0;
+  let usedThisMonth = 0;
+
+  return goals.map((goal) => {
+    const shortfall = Math.max(0, cents(goal.effectiveTargetBrl) - cents(goal.currentSavedBrl));
+    if (shortfall === 0) return { id: goal.id, completionMonth: 0 };
+    if (budget <= 0) return { id: goal.id, completionMonth: null };
+
+    const required = usedThisMonth + shortfall;
+    const completionMonth = monthsElapsed + Math.ceil(required / budget);
+    monthsElapsed += Math.floor(required / budget);
+    usedThisMonth = required % budget;
+    return { id: goal.id, completionMonth };
+  });
 }

@@ -22,7 +22,7 @@ import {
   X,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState, useTransition } from "react";
+import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import {
   addGoalContributionAction,
   deleteFinancialGoalAction,
@@ -30,6 +30,7 @@ import {
 } from "@/actions/goals";
 import { useCurrency } from "@/components/providers/currency-provider";
 import { Badge } from "@/components/ui/badge";
+import { DetailDrawer } from "@/components/ui/detail-drawer";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -58,6 +59,7 @@ import {
 import { Slider } from "@/components/ui/slider";
 import { ASSET_CLASS_LABELS, formatCurrency } from "@/lib/format";
 import {
+  compareGoalPriorities,
   GOAL_CATEGORY_LABELS,
   simulateGoalWhatIf,
   type EvaluatedGoal,
@@ -73,7 +75,7 @@ export interface AvailableGoalAsset {
   institution: string;
   currency: "BRL" | "USD";
   totalNative: number;
-  totalBrl: number;
+  totalBrl: number | null;
   linkedByGoalId: Array<{ goalId: string; allocationPct: number }>;
   totalLinkedPct: number;
 }
@@ -219,6 +221,8 @@ function getGoalStatusBadge(status: EvaluatedGoal["status"]) {
           Atenção
         </Badge>
       );
+    case "OVERDUE":
+      return <Badge variant="destructive">Vencida</Badge>;
     case "BEHIND":
       return (
         <Badge
@@ -237,6 +241,7 @@ export function GoalsView({ overview, availableAssets }: GoalsViewProps) {
   const [isPending, startTransition] = useTransition();
 
   // Detail Drawer State
+  const goalDetailTrigger = useRef<HTMLElement | null>(null);
   const [selectedGoalId, setSelectedGoalId] = useState<string | null>(null);
   const selectedGoal = useMemo(
     () => overview.goals.find((g) => g.id === selectedGoalId) ?? null,
@@ -244,8 +249,11 @@ export function GoalsView({ overview, availableAssets }: GoalsViewProps) {
   );
 
   // What-if simulator state (reset whenever selectedGoal changes)
+  const [priorityId, setPriorityId] = useState<string>("");
+  const [budgetInput, setBudgetInput] = useState<string>("");
   const [simMonthly, setSimMonthly] = useState<number>(1000);
   const [simMonths, setSimMonths] = useState<number>(12);
+  const contributionRequest = useRef<{ goalId: string; amount: number; id: string } | null>(null);
   const [quickContributionInput, setQuickContributionInput] = useState("");
   const [drawerError, setDrawerError] = useState<string | null>(null);
 
@@ -274,6 +282,7 @@ export function GoalsView({ overview, availableAssets }: GoalsViewProps) {
   const [targetAmount, setTargetAmount] = useState("");
   const [useDownPayment, setUseDownPayment] = useState(false);
   const [downPaymentPct, setDownPaymentPct] = useState("20");
+  const [priorManualSavedAmount, setPriorManualSavedAmount] = useState<number>();
   const [manualSavedAmount, setManualSavedAmount] = useState("0");
   const [monthlyPlan, setMonthlyPlan] = useState("");
   const [goalCurrency, setGoalCurrency] = useState<"BRL" | "USD">("BRL");
@@ -341,6 +350,7 @@ export function GoalsView({ overview, availableAssets }: GoalsViewProps) {
       setDownPaymentPct("20");
     }
     setManualSavedAmount(String(goal.manualSavedAmount));
+    setPriorManualSavedAmount(goal.manualSavedAmount);
     setMonthlyPlan(
       goal.monthlyContributionPlan !== null
         ? String(goal.monthlyContributionPlan)
@@ -391,6 +401,7 @@ export function GoalsView({ overview, availableAssets }: GoalsViewProps) {
           targetAmount: Number(targetAmount),
           downPaymentPct: useDownPayment ? Number(downPaymentPct) : null,
           manualSavedAmount: Number(manualSavedAmount || 0),
+          priorManualSavedAmount: editingGoalId ? priorManualSavedAmount : undefined,
           monthlyContributionPlan: monthlyPlan ? Number(monthlyPlan) : null,
           currency: goalCurrency,
           targetDate: targetMonth,
@@ -417,12 +428,18 @@ export function GoalsView({ overview, availableAssets }: GoalsViewProps) {
       return;
     }
     setDrawerError(null);
+    const previous = contributionRequest.current;
+    const requestId = previous?.goalId === selectedGoal.id && previous.amount === numeric
+      ? previous.id : crypto.randomUUID();
+    contributionRequest.current = { goalId: selectedGoal.id, amount: numeric, id: requestId };
     startTransition(async () => {
       try {
         await addGoalContributionAction({
+          requestId,
           id: selectedGoal.id,
           amount: numeric,
         });
+        contributionRequest.current = null;
         setQuickContributionInput("");
         router.refresh();
       } catch (err) {
@@ -442,7 +459,7 @@ export function GoalsView({ overview, availableAssets }: GoalsViewProps) {
   }
 
   const whatIf = useMemo(() => {
-    if (!selectedGoal) return null;
+    if (!selectedGoal || selectedGoal.valuationMissing) return null;
     return simulateGoalWhatIf({
       currentSaved: selectedGoal.currentSavedAmount,
       effectiveTarget: selectedGoal.effectiveTargetAmount,
@@ -482,22 +499,28 @@ export function GoalsView({ overview, availableAssets }: GoalsViewProps) {
         </Button>
       </div>
 
+      {overview.ratesMissing && (
+        <p role="status" className="rounded-lg border border-border p-3 text-sm text-muted-foreground">
+          Os totais em reais precisam das cotações dos ativos e das moedas da carteira.
+        </p>
+      )}
+
       {/* Top Feasibility Bento */}
-      <section className="grid grid-cols-2 gap-3 lg:grid-cols-3 lg:gap-4">
-        <Card className="col-span-2 border-gold/25 bg-card lg:col-span-1">
+      <section className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 lg:gap-4">
+        <Card className="sm:col-span-2 border-gold/25 bg-card lg:col-span-1">
           <CardHeader className="pb-2">
             <CardDescription className="text-xs text-gold/90">
               Acumulado nas Metas
             </CardDescription>
             <CardTitle className="text-2xl tabular-nums">
-              {formatMoney(overview.totalSavedBrl)}
+              {overview.ratesMissing ? "Indisponível" : formatMoney(overview.totalSavedBrl)}
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-2">
-            <Progress value={overview.overallProgressPct} className="h-2" />
-            <div className="flex items-center justify-between text-xs text-muted-foreground tabular-nums">
-              <span>{overview.overallProgressPct.toFixed(1)}% concluído</span>
-              <span>Alvo: {formatMoney(overview.totalTargetBrl)}</span>
+            {!overview.ratesMissing && <Progress value={overview.overallProgressPct} className="h-2" />}
+            <div className="flex flex-wrap items-center justify-between gap-1 text-xs text-muted-foreground tabular-nums">
+              {!overview.ratesMissing && <span>{overview.overallProgressPct.toFixed(1)}% concluído</span>}
+              <span>Alvo: {overview.ratesMissing ? "Indisponível" : formatMoney(overview.totalTargetBrl)}</span>
             </div>
           </CardContent>
         </Card>
@@ -505,10 +528,10 @@ export function GoalsView({ overview, availableAssets }: GoalsViewProps) {
         <Card>
           <CardHeader className="pb-2">
             <CardDescription className="text-xs">
-              Aporte Mensal vs. Sobra Real
+              Aportes no prazo e sobra estimada
             </CardDescription>
             <CardTitle className="text-lg tabular-nums sm:text-2xl">
-              {formatMoney(overview.totalRequiredMonthlyBrl)}
+              {overview.ratesMissing ? "Indisponível" : formatMoney(overview.totalRequiredMonthlyBrl)}
               <span className="text-xs font-normal text-muted-foreground">
                 /mês
               </span>
@@ -516,10 +539,12 @@ export function GoalsView({ overview, availableAssets }: GoalsViewProps) {
           </CardHeader>
           <CardContent className="space-y-1.5">
             <div className="flex flex-wrap items-center gap-1.5">
-              {overview.cashflowFeasible ? (
+              {overview.cashflowFeasible === null ? (
+                <Badge variant="outline">Histórico insuficiente</Badge>
+              ) : overview.cashflowFeasible ? (
                 <Badge className="border-emerald-500/40 bg-emerald-500/15 text-[10px] text-emerald-500">
                   <CheckCircle2 className="mr-1 h-3 w-3" />
-                  Viável no Fluxo
+                  Cabe na sobra estimada
                 </Badge>
               ) : (
                 <Badge
@@ -527,13 +552,14 @@ export function GoalsView({ overview, availableAssets }: GoalsViewProps) {
                   className="border-amber-500/40 bg-amber-500/10 text-[10px] text-amber-500"
                 >
                   <AlertTriangle className="mr-1 h-3 w-3" />
-                  Acima da Sobra Atual
+                  Acima da sobra estimada
                 </Badge>
               )}
             </div>
             <p className="text-[11px] text-muted-foreground tabular-nums">
-              Sobra média (90d): {formatMoney(overview.estimatedMonthlySurplusBrl)}
-              /mês
+              {overview.estimatedMonthlySurplusBrl === null
+                ? "A estimativa usa três competências completas, com receitas e despesas."
+                : `Sobra média (3 meses): ${formatMoney(overview.estimatedMonthlySurplusBrl)}/mês`}
             </p>
           </CardContent>
         </Card>
@@ -544,7 +570,7 @@ export function GoalsView({ overview, availableAssets }: GoalsViewProps) {
               Carteira Carimbada vs. Livre
             </CardDescription>
             <CardTitle className="text-lg tabular-nums sm:text-2xl">
-              {formatMoney(overview.freePortfolioBrl)}
+              {overview.ratesMissing ? "Indisponível" : formatMoney(overview.freePortfolioBrl)}
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-1">
@@ -552,7 +578,7 @@ export function GoalsView({ overview, availableAssets }: GoalsViewProps) {
               Livre para longo prazo
             </p>
             <p className="text-[11px] text-muted-foreground tabular-nums">
-              Carimbado em projetos: {formatMoney(overview.earmarkedPortfolioBrl)}
+              Carimbado em projetos: {overview.ratesMissing ? "Indisponível" : formatMoney(overview.earmarkedPortfolioBrl)}
             </p>
           </CardContent>
         </Card>
@@ -564,8 +590,21 @@ export function GoalsView({ overview, availableAssets }: GoalsViewProps) {
           {overview.goals.map((goal) => (
             <Card
               key={goal.id}
-              onClick={() => setSelectedGoalId(goal.id)}
-              className="group cursor-pointer transition-colors duration-150 hover:border-gold/40 hover:bg-card/90"
+              onClick={(event) => {
+                goalDetailTrigger.current = event.currentTarget;
+                setSelectedGoalId(goal.id);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  goalDetailTrigger.current = event.currentTarget;
+                  setSelectedGoalId(goal.id);
+                }
+              }}
+              tabIndex={0}
+              role="button"
+              aria-label={`Detalhes de ${goal.name}`}
+              className="group cursor-pointer focus-visible:outline-2 focus-visible:outline-ring transition-colors duration-150 hover:border-gold/40 hover:bg-card/90"
             >
               <CardHeader className="pb-3">
                 <div className="flex items-start justify-between gap-2">
@@ -574,20 +613,20 @@ export function GoalsView({ overview, availableAssets }: GoalsViewProps) {
                       <GoalCategoryIcon category={goal.category} className="h-4 w-4" />
                     </div>
                     <div className="min-w-0">
-                      <CardTitle className="truncate text-base">
+                      <CardTitle className="break-words text-base">
                         {goal.name}
                       </CardTitle>
                       <CardDescription className="flex items-center gap-1.5 text-xs tabular-nums">
                         <Calendar className="h-3 w-3 shrink-0" />
                         <span>
                           {formatMonthYearBr(goal.targetDateIso)} •{" "}
-                          {goal.monthsRemaining}m
+                          {goal.status === "OVERDUE" ? "prazo vencido" : `${goal.monthsRemaining}m`}
                         </span>
                       </CardDescription>
                     </div>
                   </div>
                   <div className="shrink-0">
-                    {getGoalStatusBadge(goal.status)}
+                    {goal.valuationMissing ? <Badge variant="outline">Saldo parcial</Badge> : getGoalStatusBadge(goal.status)}
                   </div>
                 </div>
 
@@ -619,16 +658,16 @@ export function GoalsView({ overview, availableAssets }: GoalsViewProps) {
 
               <CardContent className="space-y-3">
                 <div className="space-y-1.5">
-                  <div className="flex items-baseline justify-between text-xs tabular-nums">
+                  <div className="flex flex-wrap items-baseline justify-between gap-1 text-xs tabular-nums">
                     <span className="font-semibold text-foreground">
-                      {formatGoalNative(goal.currentSavedAmount, goal.currency)}
+                      {goal.valuationMissing ? "Cotação pendente" : formatGoalNative(goal.currentSavedAmount, goal.currency)}
                     </span>
                     <span className="text-muted-foreground">
                       de{" "}
                       {formatGoalNative(goal.effectiveTargetAmount, goal.currency)}
                     </span>
                   </div>
-                  <Progress value={goal.progressPct} className="h-2" />
+                  {!goal.valuationMissing && <Progress value={goal.progressPct} className="h-2" />}
                 </div>
 
                 <div className="flex items-center justify-between border-t border-border/60 pt-2.5 text-xs">
@@ -637,9 +676,11 @@ export function GoalsView({ overview, availableAssets }: GoalsViewProps) {
                       Aporte sugerido
                     </div>
                     <div className="font-semibold text-gold tabular-nums">
-                      {goal.status === "COMPLETED"
+                      {goal.valuationMissing ? "Indisponível" : goal.status === "COMPLETED"
                         ? "Meta atingida!"
-                        : `${formatGoalNative(goal.requiredMonthlyContribution, goal.currency)}/mês`}
+                        : goal.status === "OVERDUE"
+                          ? "Revisar prazo"
+                          : `${formatGoalNative(goal.requiredMonthlyContribution, goal.currency)}/mês`}
                     </div>
                   </div>
 
@@ -697,22 +738,58 @@ export function GoalsView({ overview, availableAssets }: GoalsViewProps) {
         </Card>
       )}
 
+      {!overview.ratesMissing && overview.goals.length >= 2 && (() => {
+        const budget = budgetInput === "" ? overview.estimatedMonthlySurplusBrl ?? 0 : Number(budgetInput);
+        const ordered = [
+          ...overview.goals.filter((goal) => goal.id === priorityId),
+          ...overview.goals.filter((goal) => goal.id !== priorityId),
+        ];
+        const baseline = compareGoalPriorities(overview.goals, budget);
+        const scenario = compareGoalPriorities(ordered, budget);
+        return (
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Compare prioridades</CardTitle>
+              <CardDescription>Simule um único orçamento mensal em reais. A projeção usa os saldos atuais, sem rendimento futuro, e destina a sobra de cada mês à meta seguinte.</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="space-y-1 text-sm">
+                  <span>Orçamento mensal (R$)</span>
+                  <Input type="number" min={0} max={1_000_000_000} step={0.01} placeholder={String(overview.estimatedMonthlySurplusBrl ?? "")} value={budgetInput} onChange={(event) => setBudgetInput(event.target.value)} />
+                </label>
+                <label className="space-y-1 text-sm">
+                  <span>Prioridade</span>
+                  <select className="h-9 w-full rounded-md border border-input bg-background px-2" value={priorityId} onChange={(event) => setPriorityId(event.target.value)}>
+                    <option value="">Ordem de vencimento</option>
+                    {overview.goals.map((goal) => <option key={goal.id} value={goal.id}>{goal.name}</option>)}
+                  </select>
+                </label>
+              </div>
+              <ul className="divide-y text-sm">
+                {ordered.map((goal, i) => {
+                  const baseMonth = baseline.find((item) => item.id === goal.id)?.completionMonth;
+                  const nextMonth = scenario[i].completionMonth;
+                  return (
+                    <li key={goal.id} className="flex flex-wrap justify-between gap-x-3 gap-y-1 py-2">
+                      <span className="break-words">{goal.name}</span>
+                      <span className="text-muted-foreground">
+                        {nextMonth === 0 ? "Atingida" : nextMonth === null ? "Sem aporte previsto" : `${nextMonth} mês(es)`}
+                        {baseMonth != null && nextMonth != null && baseMonth !== nextMonth ? ` (antes: ${baseMonth} mês(es))` : ""}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </CardContent>
+          </Card>
+        );
+      })()}
+
       {/* Goal Detail Drawer — Mobile Bottom Sheet / Desktop Side Sheet */}
       {selectedGoal ? (
-        <div
-          className="fixed inset-0 z-50 flex items-end justify-end bg-black/60 backdrop-blur-[2px] lg:items-stretch"
-          onClick={() => setSelectedGoalId(null)}
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Detalhes da meta ${selectedGoal.name}`}
-        >
-          <div
-            className="flex max-h-[90dvh] w-full flex-col overflow-y-auto rounded-t-2xl border-t border-border bg-card p-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] shadow-2xl lg:max-h-none lg:max-w-lg lg:rounded-none lg:border-l lg:border-t-0 lg:p-6"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* Mobile Drag Handle */}
-            <div className="mx-auto mb-4 h-1 w-10 rounded-full bg-border lg:hidden" />
-
+        <DetailDrawer title={`Detalhes da meta ${selectedGoal.name}`} onClose={() => setSelectedGoalId(null)}
+          restoreFocus={() => goalDetailTrigger.current?.focus()}>
             {/* Drawer Header */}
             <div className="flex items-start justify-between gap-3">
               <div className="flex min-w-0 items-start gap-3">
@@ -727,7 +804,7 @@ export function GoalsView({ overview, availableAssets }: GoalsViewProps) {
                     <h2 className="text-xl font-semibold tracking-tight">
                       {selectedGoal.name}
                     </h2>
-                    {getGoalStatusBadge(selectedGoal.status)}
+                    {selectedGoal.valuationMissing ? <Badge variant="outline">Saldo parcial</Badge> : getGoalStatusBadge(selectedGoal.status)}
                   </div>
                   <p className="text-xs text-muted-foreground tabular-nums">
                     {selectedGoal.categoryLabel} • Alvo em{" "}
@@ -750,13 +827,13 @@ export function GoalsView({ overview, availableAssets }: GoalsViewProps) {
 
             {/* Progress Summary */}
             <div className="mt-5 rounded-xl border border-gold/25 bg-secondary/40 p-4">
-              <div className="flex items-baseline justify-between gap-2">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <div>
                   <p className="text-[11px] font-medium uppercase tracking-wider text-gold/90">
                     Acumulado no Projeto
                   </p>
                   <div className="mt-0.5 text-2xl font-semibold tracking-tight tabular-nums">
-                    {formatGoalNative(
+                    {selectedGoal.valuationMissing ? "Cotação pendente" : formatGoalNative(
                       selectedGoal.currentSavedAmount,
                       selectedGoal.currency,
                     )}
@@ -773,16 +850,16 @@ export function GoalsView({ overview, availableAssets }: GoalsViewProps) {
                 </div>
               </div>
 
-              <Progress value={selectedGoal.progressPct} className="mt-3 h-2" />
+              {!selectedGoal.valuationMissing && <Progress value={selectedGoal.progressPct} className="mt-3 h-2" />}
 
               <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground tabular-nums">
-                <span>
+                {!selectedGoal.valuationMissing && <span>
                   {selectedGoal.progressPct.toFixed(1)}% • Faltam{" "}
                   {formatGoalNative(
                     selectedGoal.remainingAmount,
                     selectedGoal.currency,
                   )}
-                </span>
+                </span>}
                 {selectedGoal.downPaymentPct !== null ? (
                   <span>
                     Entrada {selectedGoal.downPaymentPct}% de{" "}
@@ -807,7 +884,8 @@ export function GoalsView({ overview, availableAssets }: GoalsViewProps) {
               ) : null}
             </div>
 
-            {/* Recommendation Card (Horizon + IR + Live Rates) */}
+            {selectedGoal.status === "OVERDUE" && <p className="mt-4 text-sm text-muted-foreground">A data alvo passou. Defina um novo prazo ou simule um horizonte abaixo.</p>}
+            {selectedGoal.status !== "OVERDUE" && !selectedGoal.valuationMissing && (
             <div className="mt-4 space-y-3 rounded-xl border border-border/80 bg-background/60 p-4">
               <div className="flex items-start justify-between gap-2">
                 <div>
@@ -831,7 +909,7 @@ export function GoalsView({ overview, availableAssets }: GoalsViewProps) {
               </div>
 
               <p className="text-xs leading-relaxed text-muted-foreground">
-                {selectedGoal.recommendation.rationale}
+                Cenário de retorno e inflação constantes, com aportes ao fim de cada mês. {selectedGoal.recommendation.rationale}
               </p>
 
               <p className="text-[11px] text-muted-foreground">
@@ -869,8 +947,10 @@ export function GoalsView({ overview, availableAssets }: GoalsViewProps) {
               ) : null}
             </div>
 
+            )}
+
             {/* Interactive What-If Simulator */}
-            <div className="mt-4 space-y-4 rounded-xl border border-border/80 bg-background/60 p-4">
+            {whatIf && <div className="mt-4 space-y-4 rounded-xl border border-border/80 bg-background/60 p-4">
               <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                 <TrendingUp className="h-3.5 w-3.5 text-gold" />
                 <span>Simulador Interativo &ldquo;E se?&rdquo;</span>
@@ -931,6 +1011,8 @@ export function GoalsView({ overview, availableAssets }: GoalsViewProps) {
               </div>
             </div>
 
+            }
+
             {/* Balance Breakdown, Linked Assets & Quick Manual Contribution */}
             <div className="mt-4 space-y-3 rounded-xl border border-border/80 bg-background/60 p-4">
               <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-muted-foreground">
@@ -964,7 +1046,7 @@ export function GoalsView({ overview, availableAssets }: GoalsViewProps) {
                       </span>
                     </span>
                     <span className="shrink-0 font-medium">
-                      {formatGoalNative(
+                      {selectedGoal.valuationMissing ? "Cotação pendente" : formatGoalNative(
                         link.allocatedValueInGoalCurrency,
                         selectedGoal.currency,
                       )}
@@ -979,8 +1061,9 @@ export function GoalsView({ overview, availableAssets }: GoalsViewProps) {
               >
                 <Input
                   type="number"
-                  min="1"
+                  min="0.01"
                   step="0.01"
+                  aria-label={`Aporte externo em ${selectedGoal.currency}`}
                   placeholder={`Somar aporte (${selectedGoal.currency})`}
                   value={quickContributionInput}
                   onChange={(e) => setQuickContributionInput(e.target.value)}
@@ -998,7 +1081,7 @@ export function GoalsView({ overview, availableAssets }: GoalsViewProps) {
                 </Button>
               </form>
               {drawerError ? (
-                <p className="text-xs text-destructive">{drawerError}</p>
+                <p role="alert" className="text-xs text-destructive">{drawerError}</p>
               ) : null}
             </div>
 
@@ -1013,7 +1096,10 @@ export function GoalsView({ overview, availableAssets }: GoalsViewProps) {
               <Button
                 type="button"
                 className="flex-1"
-                onClick={() => openEditGoalModal(selectedGoal)}
+                onClick={() => {
+                  setSelectedGoalId(null);
+                  openEditGoalModal(selectedGoal);
+                }}
               >
                 <Pencil className="mr-2 h-4 w-4" />
                 Editar Meta
@@ -1029,8 +1115,7 @@ export function GoalsView({ overview, availableAssets }: GoalsViewProps) {
                 Excluir
               </Button>
             </div>
-          </div>
-        </div>
+        </DetailDrawer>
       ) : null}
 
       {/* Create / Edit Goal Dialog */}
@@ -1173,9 +1258,10 @@ export function GoalsView({ overview, availableAssets }: GoalsViewProps) {
 
             <div className="grid gap-3 sm:grid-cols-3">
               <div className="space-y-1">
-                <label className="text-xs font-medium">Mês/Ano Alvo</label>
+                <label htmlFor="goal-target-month" className="text-xs font-medium">Mês/Ano Alvo</label>
                 <Input
                   type="month"
+                  id="goal-target-month"
                   value={targetMonth}
                   onChange={(e) => setTargetMonth(e.target.value)}
                   className="text-base sm:text-sm"
@@ -1184,7 +1270,7 @@ export function GoalsView({ overview, availableAssets }: GoalsViewProps) {
               </div>
               <div className="space-y-1">
                 <label className="text-xs font-medium">
-                  Já Guardado Manual ({goalCurrency})
+                  Reserva fora da carteira ({goalCurrency})
                 </label>
                 <Input
                   type="number"
@@ -1210,6 +1296,8 @@ export function GoalsView({ overview, availableAssets }: GoalsViewProps) {
                 />
               </div>
             </div>
+
+            <p className="text-xs text-muted-foreground">Use a reserva manual para recursos fora das contas e ativos registrados. Para reservar um ativo da carteira, vincule-o abaixo.</p>
 
             {/* Hybrid Asset Earmarking */}
             {availableAssets.length > 0 ? (
@@ -1252,7 +1340,7 @@ export function GoalsView({ overview, availableAssets }: GoalsViewProps) {
                               </span>
                             </div>
                             <div className="truncate text-[10px] text-muted-foreground tabular-nums">
-                              {formatMoney(asset.totalBrl, "BRL")} •{" "}
+                              {asset.totalBrl === null ? "Sem cotação" : formatMoney(asset.totalBrl, "BRL")} •{" "}
                               {freePct.toFixed(0)}% livre
                             </div>
                           </div>

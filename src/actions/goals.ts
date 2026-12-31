@@ -3,13 +3,13 @@
 import { GoalCategory } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
+import { persistGoalContribution, persistGoalWithLinks } from "@/lib/goal-writes";
 import { requireAuthorizedUser } from "@/lib/auth-guard";
-import { toNumber } from "@/lib/engines/classifier";
 import { prisma } from "@/lib/prisma";
 
 const assetLinkSchema = z.object({
   assetId: z.string().min(1),
-  allocationPct: z.coerce.number().min(1).max(100),
+  allocationPct: z.number().finite().min(0.01).max(100).multipleOf(0.01),
 });
 
 const upsertGoalSchema = z.object({
@@ -25,7 +25,8 @@ const upsertGoalSchema = z.object({
     .positive("O valor alvo deve ser maior que zero.")
     .max(1_000_000_000),
   downPaymentPct: z.coerce.number().min(1).max(100).nullable().optional(),
-  manualSavedAmount: z.coerce.number().min(0).max(1_000_000_000).default(0),
+  manualSavedAmount: z.coerce.number().min(0).max(1_000_000_000).multipleOf(0.01).default(0),
+  priorManualSavedAmount: z.number().nonnegative().multipleOf(0.01).optional(),
   monthlyContributionPlan: z.coerce
     .number()
     .min(0)
@@ -36,15 +37,20 @@ const upsertGoalSchema = z.object({
   targetDate: z.string().min(4, "Informe uma data alvo válida."),
   adjustForInflation: z.boolean().default(false),
   notes: z.string().trim().max(240).nullable().optional(),
-  assetLinks: z.array(assetLinkSchema).max(20).default([]),
+  assetLinks: z.array(assetLinkSchema).max(20).refine(
+    (links) => new Set(links.map((link) => link.assetId)).size === links.length,
+    "Vincule cada ativo apenas uma vez.",
+  ).default([]),
 });
 
 const addContributionSchema = z.object({
   id: z.string().min(1),
+  requestId: z.string().uuid(),
   amount: z.coerce
     .number()
     .positive("Informe um valor positivo para o aporte.")
-    .max(100_000_000),
+    .max(100_000_000)
+    .multipleOf(0.01),
 });
 
 const deleteGoalSchema = z.object({
@@ -54,9 +60,12 @@ const deleteGoalSchema = z.object({
 function parseTargetDate(raw: string): Date {
   const trimmed = raw.trim();
   // Support "YYYY-MM" (month input) or ISO date strings
-  const normalized = /^\d{4}-\d{2}$/.test(trimmed)
-    ? `${trimmed}-28T12:00:00.000Z`
-    : /^\d{4}-\d{2}-\d{2}$/.test(trimmed)
+  if (/^\d{4}-(0[1-9]|1[0-2])$/.test(trimmed)) {
+    const first = new Date(`${trimmed}-01T00:00:00.000Z`);
+    first.setUTCMonth(first.getUTCMonth() + 1);
+    return new Date(first.getTime() - 1);
+  }
+  const normalized = /^\d{4}-\d{2}-\d{2}$/.test(trimmed)
       ? `${trimmed}T12:00:00.000Z`
       : trimmed;
 
@@ -77,50 +86,6 @@ export async function upsertFinancialGoalAction(input: unknown) {
   await requireAuthorizedUser();
   const data = upsertGoalSchema.parse(input);
   const parsedDate = parseTargetDate(data.targetDate);
-
-  // Deduplicate assetLinks by assetId
-  const uniqueLinksMap = new Map<string, number>();
-  for (const item of data.assetLinks) {
-    uniqueLinksMap.set(item.assetId, item.allocationPct);
-  }
-  const uniqueLinks = Array.from(uniqueLinksMap.entries()).map(
-    ([assetId, allocationPct]) => ({
-      assetId,
-      allocationPct,
-    }),
-  );
-
-  // Over-allocation guard across other goals
-  if (uniqueLinks.length > 0) {
-    const assetIds = uniqueLinks.map((l) => l.assetId);
-    const existingOtherLinks = await prisma.goalAssetLink.findMany({
-      where: {
-        assetId: { in: assetIds },
-        ...(data.id ? { goalId: { not: data.id } } : {}),
-      },
-      select: {
-        assetId: true,
-        allocationPct: true,
-      },
-    });
-
-    const usedByOtherGoals = new Map<string, number>();
-    for (const link of existingOtherLinks) {
-      usedByOtherGoals.set(
-        link.assetId,
-        (usedByOtherGoals.get(link.assetId) ?? 0) + toNumber(link.allocationPct),
-      );
-    }
-
-    for (const link of uniqueLinks) {
-      const otherPct = usedByOtherGoals.get(link.assetId) ?? 0;
-      if (otherPct + link.allocationPct > 100.01) {
-        throw new Error(
-          `Um dos ativos selecionados já possui ${otherPct.toFixed(0)}% alocado em outras metas. Ajuste o percentual para não ultrapassar 100%.`,
-        );
-      }
-    }
-  }
 
   const downPaymentPctValue =
     data.downPaymentPct && data.downPaymentPct > 0 && data.downPaymentPct < 100
@@ -147,34 +112,9 @@ export async function upsertFinancialGoalAction(input: unknown) {
     notes: data.notes ? data.notes : null,
   };
 
-  await prisma.$transaction(async (tx) => {
-    let goalId = data.id;
-
-    if (goalId) {
-      await tx.financialGoal.update({
-        where: { id: goalId },
-        data: payload,
-      });
-      await tx.goalAssetLink.deleteMany({
-        where: { goalId },
-      });
-    } else {
-      const created = await tx.financialGoal.create({
-        data: payload,
-        select: { id: true },
-      });
-      goalId = created.id;
-    }
-
-    if (uniqueLinks.length > 0 && goalId) {
-      await tx.goalAssetLink.createMany({
-        data: uniqueLinks.map((link) => ({
-          goalId: goalId!,
-          assetId: link.assetId,
-          allocationPct: link.allocationPct.toFixed(2),
-        })),
-      });
-    }
+  await persistGoalWithLinks(prisma, {
+    id: data.id, priorManualSavedAmount: data.priorManualSavedAmount,
+    assetLinks: data.assetLinks, payload,
   });
 
   revalidateGoalRoutes();
@@ -183,22 +123,8 @@ export async function upsertFinancialGoalAction(input: unknown) {
 
 export async function addGoalContributionAction(input: unknown) {
   await requireAuthorizedUser();
-  const { id, amount } = addContributionSchema.parse(input);
-
-  const existing = await prisma.financialGoal.findUnique({
-    where: { id },
-    select: { id: true, manualSavedAmount: true },
-  });
-
-  if (!existing) {
-    throw new Error("Meta não encontrada.");
-  }
-
-  const nextSaved = toNumber(existing.manualSavedAmount) + amount;
-  await prisma.financialGoal.update({
-    where: { id },
-    data: { manualSavedAmount: nextSaved.toFixed(2) },
-  });
+  const { id, amount, requestId } = addContributionSchema.parse(input);
+  await persistGoalContribution(prisma, id, amount, requestId);
 
   revalidateGoalRoutes();
   return { ok: true };
