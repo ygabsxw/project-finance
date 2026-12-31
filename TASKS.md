@@ -113,7 +113,7 @@
 - [x] P0 • Contenção, núcleo financeiro, conciliação, sincronização e autorização por finalidade.
 - [x] P1 • Fechamento por conta, histórico, explicações, edição de tetos, aportes, privacidade, acesso, desempenho e entrega local.
 - [x] P2 • Calendário, variação patrimonial, conferência CSV/OFX, comparação de prioridades e análises. Mantida a visualização antiga sem consumidor até comprovação de paridade.
-- [ ] Homologação externa de acesso e recuperação. Preservar a main e manter a exigência de MFA desligada até validar os critérios da seção 17 em instância isolada.
+- [x] Homologação isolada de acesso e recuperação em `fix/supabase-a5`, integrada em `vault-improvements` pelo commit `510297d`. Critérios locais da seção 17 verificados. Ativação de MFA em produção fora do escopo.
 
 As correções abaixo foram verificadas no código e em ambiente sintético. Os testes com os serviços reais são separados.
 
@@ -128,7 +128,7 @@ As correções abaixo foram verificadas no código e em ambiente sintético. Os 
 | A2 | Corrigido | Saldos observados separados dos lançamentos. Conta sem observação do Atalhos fica indisponível. `feat/monthly-closing` · `f2bc298`. Duas competências conciliadas. |
 | A3 | Corrigido | `refactor/analytics` · `4165cf0`. Meta vencida, simulação com orçamento único, disputa de 70% e 45% e aportes concorrentes com reenvio. Soma final R$ 2,58. |
 | A4 | Corrigido | Conteúdo financeiro ocultado no modo discreto, preferência do servidor, recarga e troca de rota no Chrome. |
-| A5 | Bloqueado | `e991ed6`. Erro uniforme, ID configurável, verificação AAL2 e TOTP, política de sessão testada. Faltam ensaio de perda do fator, cadastro desativado, acesso direto às ações e permissões pela API de um Supabase isolado. Ver [procedimento](docs/seguranca-autenticacao.md). |
+| A5 | Corrigido | `e991ed6`, `510297d`. Cadastro e login anônimo bloqueados na instância de teste, erro uniforme, UUID exigido com MFA obrigatório. Ensaiados AAL2, perda dos fatores, ações e permissões pela API. Ver [procedimento](docs/seguranca-autenticacao.md). |
 | A6 | Corrigido | Mesmo simulador de renda fixa em oito prazos de 180 a 1.095 dias, diferença de líquido inferior a um centavo. |
 | A7 | Corrigido | Cobertura separada da qualidade. Duas séries opostas de pesos iguais produziram volatilidade zero e Sharpe indisponível. |
 | A8 | Corrigido | Histórico isolado por consulta. Teste com BTC atrasado após troca para ETH e estados de preço indisponível. |
@@ -147,4 +147,7 @@ As correções abaixo foram verificadas no código e em ambiente sintético. Os 
 - [x] `npm ci`, `npx tsc --noEmit`, `npm run lint`, seis suítes de `npm run test:offline`, scripts PostgreSQL, build de produção sem credenciais, revisão do diff e verificação de arquivos sensíveis. Next lint e a configuração Prisma no package.json têm avisos de descontinuação.
 - [x] Chrome com autenticação simulada, sem dados externos. 11 telas nos temas claro e escuro em 320×640, 390×844 e 1280×800. Revalidados seletor de moeda, Enter, Escape, retorno do foco, paginação e modo discreto. Sem sessão, página redirecionada ao login e chat recusado com 401.
 - [x] Para 2, 4 e 8 mil itens, medianas de nove passagens da classificação em memória de 0,88 / 1,53 / 3,07 ms. Leituras PostgreSQL via Prisma por janelas de 2 mil, primeira passagem de 27,93 / 46,55 / 88,32 ms e medianas das nove seguintes de 22,78 / 44,58 / 87,43 ms. São ensaios locais separados, sem simular cache frio de terceiros.
-- [ ] Não executados em serviços externos os fluxos reais do Supabase, Pluggy, Binance, IA, cotações e GitHub Actions. Falta medir latência real com e sem cache das fontes externas. Não houve push, deploy, migração real ou alteração de configuração externa.
+- [x] A5 no Supabase Auth 2.201.0, PostgREST 18.0 e PostgreSQL 17 locais, com encaminhamento HTTP em loopback e identidades fictícias. `scripts/verify-supabase.ts` aprovado. A consulta de controle confirmou os papéis. Leituras negadas nas 17 tabelas e escritas de teste negadas em Account, inclusive com AAL2. A oitava migração removeu concessões simuladas sobre os metadados do Prisma. Instalação do zero com 17/17 tabelas protegidas e sem divergência de schema.
+- [x] Chrome e build de produção isolado. Cadastro de dois autenticadores TOTP simulados, recusa de código errado, UUID divergente e sessões expiradas ou revogadas. As ações de exportar e gravar recusaram solicitações sem sessão, de outra identidade e só com senha. Com AAL2, ambas funcionaram. Após perda dos dois fatores, a exigência de MFA bloqueou a senha isolada. O ensaio administrativo recuperou o acesso e comprovou novo login com fator substituto e MFA obrigatório.
+- [x] Tipos, lint, seis suítes offline e build passaram após os ajustes do A5. Serviços de homologação encerrados. Não houve push, deploy, migração real ou alteração de configuração externa.
+- Fora da homologação local ficaram o projeto hospedado, Pluggy, Binance, IA, cotações, medições de cache dessas fontes e GitHub Actions remoto.
