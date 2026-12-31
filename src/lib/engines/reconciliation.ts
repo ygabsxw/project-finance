@@ -47,7 +47,9 @@ export function matchConfidence(provisional: ReconciliationEntry, bank: Reconcil
 
   const a = merchantKey(provisional.description);
   const b = merchantKey(bank.description);
-  if (sameAccount && a.length >= 3 && a === b) return "HIGH";
+  const identifiedAccount = sameAccount ||
+    normalizeText(provisional.account.name) === normalizeText(bank.account.name);
+  if (identifiedAccount && a.length >= 3 && a === b) return "HIGH";
   return "LOW";
 }
 
@@ -100,6 +102,56 @@ export async function reviewCandidates(entry: ReconciliationEntry, kind: "SHORTC
   }).sort((a, b) => Number(b.confidence === "HIGH") - Number(a.confidence === "HIGH"));
 }
 
+function newlyObservedBankMatch(entry: ReconciliationEntry, bank: ReconciliationEntry) {
+  return entry.reconciliation === "CONFIRMED" && !entry.matchedAt &&
+    bank.createdAt > (entry.reviewDismissedAt ?? entry.createdAt) &&
+    matchConfidence(entry, bank) === "HIGH";
+}
+
+export async function reopenedImportReviews() {
+  // Search only bank events first seen after the previous decision, using explicit
+  // amount/currency and same account or account profile. The JS matcher below
+  // checks merchant confidence. Confirmed entries still contribute to the ledger.
+  const reviewIds = await prisma.$queryRaw<Array<{ id: string }>>`
+    SELECT entry.id
+    FROM "Transaction" entry
+    INNER JOIN "Account" account ON account.id = entry."accountId"
+    WHERE entry.source IN (${Prisma.join(REVIEWABLE_IMPORT_SOURCES)})
+      AND entry.reconciliation = 'CONFIRMED' AND entry."matchedAt" IS NULL
+      AND EXISTS (
+        SELECT 1
+        FROM "Transaction" bank
+        INNER JOIN "Account" bank_account ON bank_account.id = bank."accountId"
+        WHERE bank."externalId" LIKE 'pluggy-tx-%'
+          AND bank.reconciliation = 'CONFIRMED' AND bank."matchedAt" IS NULL
+          AND bank."createdAt" > COALESCE(entry."reviewDismissedAt", entry."createdAt")
+          AND (bank."accountId" = entry."accountId" OR (
+            lower(trim(bank_account.institution)) = lower(trim(account.institution))
+            AND lower(trim(bank_account.name)) = lower(trim(account.name))
+            AND bank_account.type = account.type
+          ))
+          AND bank.type = entry.type
+          AND bank.date BETWEEN entry.date - INTERVAL '3 days' AND entry.date + INTERVAL '3 days'
+          AND bank."settledAmount" = COALESCE(entry."settledAmount", entry."originalAmount")
+          AND bank."accountCurrency" = CASE WHEN entry."settledAmount" IS NULL
+            THEN entry."originalCurrency" ELSE entry."accountCurrency" END
+          AND lower(trim(bank.description)) = lower(trim(entry.description))
+      )
+    ORDER BY entry."updatedAt" DESC, entry.id
+    LIMIT 15
+  `;
+  const entries = await prisma.transaction.findMany({
+    where: { id: { in: reviewIds.map(({ id }) => id) } },
+    include: reconciliationInclude,
+    orderBy: [{ updatedAt: "desc" }, { id: "asc" }],
+  });
+
+  return Promise.all(entries.map(async (entry) => ({
+    entry,
+    matches: (await reviewCandidates(entry, "SHORTCUT")).filter(({ candidate }) => newlyObservedBankMatch(entry, candidate)),
+  }))).then((results) => results.filter(({ matches }) => matches.length > 0));
+}
+
 export async function confirmShortcutMatch(provisionalId: string, bankId: string) {
   await prisma.$transaction(async (db) => {
     const [provisional, bank] = await Promise.all([
@@ -107,8 +159,9 @@ export async function confirmShortcutMatch(provisionalId: string, bankId: string
       db.transaction.findUnique({ where: { id: bankId }, include: reconciliationInclude }),
     ]);
     if (!provisional || !bank || !REVIEWABLE_IMPORT_SOURCES.includes(provisional.source) ||
-        provisional.reconciliation !== "PENDING" || !bank.externalId?.startsWith("pluggy-tx-") ||
-        !matchConfidence(provisional, bank)) throw new Error("Correspondência indisponível. Atualize a revisão.");
+        !bank.externalId?.startsWith("pluggy-tx-") ||
+        !(provisional.reconciliation === "PENDING"
+          ? matchConfidence(provisional, bank) : newlyObservedBankMatch(provisional, bank))) throw new Error("Correspondência indisponível. Atualize a revisão.");
 
     const manualFields = [...new Set([...bank.manualFields, ...provisional.manualFields])];
     const copy = {
@@ -118,9 +171,17 @@ export async function confirmShortcutMatch(provisionalId: string, bankId: string
       recurrenceType: provisional.manualFields.includes("recurrenceType") ? provisional.recurrenceType : undefined,
       isRecurring: provisional.manualFields.includes("recurrenceType") ? provisional.isRecurring : undefined,
       isInternalTransfer: provisional.manualFields.includes("isInternalTransfer") ? provisional.isInternalTransfer : undefined,
+      fxRate: provisional.manualFields.includes("fxRate") ? provisional.fxRate : undefined,
+      fxDate: provisional.manualFields.includes("fxRate") ? provisional.fxDate : undefined,
+      fxSource: provisional.manualFields.includes("fxRate") ? provisional.fxSource : undefined,
+      settledAmount: provisional.manualFields.includes("settledAmount") ? provisional.settledAmount : undefined,
+      accountCurrency: provisional.manualFields.includes("accountCurrency") ? provisional.accountCurrency : undefined,
     };
     for (const [field, value] of Object.entries(copy)) {
-      if (value !== undefined && bank.manualFields.includes(field) && bank[field as keyof typeof copy] !== value) {
+      const bankValue = bank[field as keyof typeof copy];
+      const fieldLock = field === "fxSource" || field === "fxDate" ? "fxRate" : field;
+      const protectedBankField = bank.manualFields.includes(fieldLock) || bank.source === "LEGACY";
+      if (value !== undefined && protectedBankField && String(bankValue) !== String(value)) {
         throw new Error("Os lançamentos têm correções manuais conflitantes. Compare os detalhes no extrato.");
       }
     }
@@ -131,7 +192,7 @@ export async function confirmShortcutMatch(provisionalId: string, bankId: string
       data: { ...copy, manualFields, matchedAt: now },
     });
     const updatedProvisional = await db.transaction.updateMany({
-      where: { id: provisional.id, updatedAt: provisional.updatedAt, reconciliation: "PENDING" },
+      where: { id: provisional.id, updatedAt: provisional.updatedAt, reconciliation: provisional.reconciliation, matchedAt: null },
       data: { reconciliation: "MATCHED", matchedAt: now, matchedId: bank.id },
     });
     if (!updatedBank.count || !updatedProvisional.count) throw new Error("A revisão mudou. Atualize a página.");

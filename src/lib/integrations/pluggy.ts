@@ -133,7 +133,7 @@ export function pluggyMonetaryValues(tx: Pick<PluggyTransaction, "amount" | "amo
   };
 }
 
-async function writeTransactions(
+export async function persistPluggyTransactions(
   db: Prisma.TransactionClient,
   records: PluggyTransaction[],
   account: { id: string; currency: string; institution: string },
@@ -156,10 +156,20 @@ async function writeTransactions(
       const verifiedInvoice = tx.providerCode === "PAGAMENTO_FATURA" || tx.operationType === "PAGAMENTO_FATURA";
       const description = tx.merchant?.name?.trim() || tx.description;
       const type = tx.type === "CREDIT" ? TransactionType.INCOME : TransactionType.EXPENSE;
-      const money = pluggyMonetaryValues(tx, account.currency);
+      const received = pluggyMonetaryValues(tx, account.currency);
+      const preserveSettlement = previous?.manualFields.includes("settledAmount");
+      const preserveCurrency = previous?.manualFields.includes("accountCurrency");
+      const preserveFx = previous?.manualFields.includes("fxRate");
+      const money = {
+        ...received,
+        ...(preserveSettlement && previous
+          ? { amount: (previous.settledAmount ?? previous.amount).toFixed(2), settledAmount: previous.settledAmount?.toFixed(2) ?? null }
+          : {}),
+        ...(preserveCurrency && previous ? { accountCurrency: previous.accountCurrency } : {}),
+      };
       const bankStatus = tx.status === "PENDING" ? "PENDING" : "CONFIRMED";
-      const timelessRate = previous?.accountCurrency === account.currency ? previous.fxRate : null;
-      const fx = account.currency === "USD" && !timelessRate
+      const timelessRate = previous?.accountCurrency === money.accountCurrency ? previous.fxRate : null;
+      const fx = money.accountCurrency === "USD" && !preserveFx && !timelessRate
         ? fxRates.get(Math.floor(tx.date.getTime() / DAY) * DAY)
         : null;
 
@@ -195,7 +205,7 @@ async function writeTransactions(
             ...(previous.source === "LEGACY" ? {
               manualFields: [...new Set([...previous.manualFields, "description", "category", "recurrenceType", "explanation", "isInternalTransfer"])],
             } : {}),
-            ...(previous.accountCurrency && previous.accountCurrency !== account.currency && !fx
+            ...(!preserveFx && previous.accountCurrency && previous.accountCurrency !== money.accountCurrency && !fx
               ? { fxRate: null, fxDate: null, fxSource: null }
               : {}),
           },
@@ -410,7 +420,7 @@ export async function syncPluggy(): Promise<PluggySyncSummary> {
                 update: payload,
               });
 
-              const count = await writeTransactions(db, transactions.records, accountRecord, rules, fx);
+              const count = await persistPluggyTransactions(db, transactions.records, accountRecord, rules, fx);
               return { id: accountRecord.id, count, observation: payload.balanceObservedAt };
             }, { timeout: 25_000 });
             summary.accountsUpserted++;

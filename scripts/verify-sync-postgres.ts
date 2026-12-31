@@ -3,12 +3,12 @@ import { randomUUID } from "node:crypto";
 import { RecurrenceType, TransactionType } from "@prisma/client";
 import { POST } from "../src/app/api/webhook/shortcut/route";
 import { planRuleChanges } from "../src/lib/engines/classifier";
-import { confirmOwnTransfer, confirmShortcutMatch } from "../src/lib/engines/reconciliation";
+import { confirmOwnTransfer, confirmShortcutMatch, reopenedImportReviews } from "../src/lib/engines/reconciliation";
 import { applyRuleBatch, rulePreviewFingerprint, undoRuleBatch } from "../src/lib/engines/rule-batches";
 import { upsertDailyNetWorthSnapshot } from "../src/lib/engines/snapshot";
 import { acquireSyncLease, releaseSyncLease, runFullSync } from "../src/lib/engines/sync-orchestrator";
 import { prisma } from "../src/lib/prisma";
-import { persistPluggyInventory } from "../src/lib/integrations/pluggy";
+import { persistPluggyInventory, persistPluggyTransactions } from "../src/lib/integrations/pluggy";
 import { closeMissingBinancePositions, readBinanceInventory } from "../src/lib/integrations/crypto";
 
 for (const variable of ["DATABASE_URL", "DIRECT_URL"]) {
@@ -81,6 +81,45 @@ async function main() {
   const reverseEntry = await prisma.transaction.findUniqueOrThrow({ where: { externalId: "shortcut-synthetic-event-3" } });
   await confirmShortcutMatch(reverseEntry.id, laterBank.id);
   assert.equal(await prisma.transaction.count({ where: { source: "PLUGGY", reconciliation: "CONFIRMED", isInternalTransfer: false } }), 2);
+
+  const confirmedImport = await prisma.transaction.create({
+    data: {
+      ...ledgerBase, accountId: account.id, externalId: "csv-synthetic-confirmed", type: "EXPENSE",
+      source: "CSV", reconciliation: "CONFIRMED", description: "Compra importada sintética",
+      createdAt: date, reviewDismissedAt: date,
+    },
+  });
+  const bankAfterReview = await prisma.transaction.create({
+    data: {
+      ...ledgerBase, accountId: account.id, externalId: "pluggy-tx-after-review", type: "EXPENSE",
+      source: "PLUGGY", description: confirmedImport.description,
+      createdAt: new Date(date.getTime() + 86_400_000),
+    },
+  });
+  const reopened = await reopenedImportReviews();
+  assert.ok(reopened.some(({ entry, matches }) => entry.id === confirmedImport.id && matches.some(({ candidate }) => candidate.id === bankAfterReview.id)));
+  assert.equal((await prisma.transaction.findUniqueOrThrow({ where: { id: confirmedImport.id } })).reconciliation, "CONFIRMED");
+  await confirmShortcutMatch(confirmedImport.id, bankAfterReview.id);
+  assert.equal((await prisma.transaction.findUniqueOrThrow({ where: { id: confirmedImport.id } })).reconciliation, "MATCHED");
+
+  const manuallySettled = await prisma.transaction.create({ data: {
+    ...ledgerBase,
+    accountId: account.id,
+    externalId: "pluggy-tx-manual-settlement",
+    type: "EXPENSE",
+    source: "PLUGGY",
+    description: "Liquidação corrigida",
+    originalCurrency: "USD",
+    originalAmount: 10,
+    settledAmount: 52,
+    manualFields: ["settledAmount", "accountCurrency", "fxRate"],
+  } });
+  await prisma.$transaction((db) => persistPluggyTransactions(db, [{
+    id: "manual-settlement", accountId: account.id, type: "DEBIT",
+    date, description: "Liquidação corrigida",
+    amount: 10, currencyCode: "USD", amountInAccountCurrency: null,
+  }], account, [], new Map()));
+  assert.equal((await prisma.transaction.findUniqueOrThrow({ where: { id: manuallySettled.id } })).settledAmount?.toNumber(), 52);
 
   const manual = await prisma.transaction.create({ data: {
     ...ledgerBase,

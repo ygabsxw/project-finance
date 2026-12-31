@@ -47,7 +47,7 @@ export async function reviewDecisionAction(_previous: ReviewResult, form: FormDa
         break;
       case "SHORTCUT_STANDALONE": {
         const result = await prisma.transaction.updateMany({
-          where: { id: data.entryId, source: { in: REVIEWABLE_IMPORT_SOURCES }, reconciliation: "PENDING", matchedAt: null },
+          where: { id: data.entryId, source: { in: REVIEWABLE_IMPORT_SOURCES }, reconciliation: { in: ["PENDING", "CONFIRMED"] }, matchedAt: null },
           data: { reconciliation: "CONFIRMED", reviewDismissedAt: new Date() },
         });
         if (!result.count) return { error: "A pendência mudou. Atualize a página." };
