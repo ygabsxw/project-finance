@@ -2,6 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { cache } from "react";
 import type { User } from "@supabase/supabase-js";
 import { isAuthorizedEmail } from "@/lib/auth-email";
+import { getVaultSession } from "@/lib/auth-session";
 import { createClient } from "@/lib/supabase/server";
 
 export { isAuthorizedEmail };
@@ -15,16 +16,9 @@ export class UnauthorizedError extends Error {
 
 const getCachedAuthorizedUser = cache(async (): Promise<User> => {
   const supabase = await createClient();
-  const {
-    data: { user },
-    error,
-  } = await supabase.auth.getUser();
-
-  if (error || !user || !isAuthorizedEmail(user.email)) {
-    throw new UnauthorizedError();
-  }
-
-  return user;
+  const session = await getVaultSession(supabase);
+  if (session.status !== "AUTHORIZED") throw new UnauthorizedError();
+  return session.user;
 });
 
 /**

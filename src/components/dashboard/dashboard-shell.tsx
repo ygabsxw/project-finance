@@ -4,18 +4,21 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, useTransition, type ReactNode } from "react";
 import {
+  AlertTriangle,
   ArrowLeftRight,
   ArrowUpDown,
   CheckCircle2,
   Eye,
   EyeOff,
   LayoutDashboard,
+  ListChecks,
   LogOut,
   Menu,
   Moon,
   PieChart,
   Plus,
   RefreshCw,
+  Shield,
   SlidersHorizontal,
   Sparkles,
   Sun,
@@ -26,7 +29,7 @@ import { signOutAction } from "@/actions/auth";
 import { triggerManualSyncAction } from "@/actions/sync";
 import { VaultMark, VaultWordmark } from "@/components/brand/vault-logo";
 import { PortfolioChatDrawer } from "@/components/chat/portfolio-chat-drawer";
-import { useCurrency } from "@/components/providers/currency-provider";
+import { PrivateFinancialContent, useCurrency } from "@/components/providers/currency-provider";
 import { useTheme } from "@/components/providers/theme-provider";
 import {
   QuickTransactionDialog,
@@ -34,12 +37,14 @@ import {
 } from "@/components/transactions/quick-transaction-dialog";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import type { AiProviderId } from "@/lib/ai/purposes";
 import packageJson from "../../../package.json";
 
 interface DashboardShellProps {
   userEmail: string;
   lastSyncIso: string | null;
   quickAccounts?: QuickTransactionAccount[];
+  chatProviders?: AiProviderId[];
   children: ReactNode;
 }
 
@@ -70,6 +75,18 @@ const SIDEBAR_NAV_ITEMS = [
     icon: Target,
   },
   {
+    href: "/revisao",
+    label: "Conciliação",
+    shortLabel: "Conciliação",
+    icon: ListChecks,
+  },
+  {
+    href: "/seguranca",
+    label: "Segurança e IA",
+    shortLabel: "Segurança",
+    icon: Shield,
+  },
+  {
     href: "/regras",
     label: "Configurações",
     shortLabel: "Ajustes",
@@ -78,18 +95,19 @@ const SIDEBAR_NAV_ITEMS = [
 ] as const;
 
 const MOBILE_BOTTOM_NAV_ITEMS = SIDEBAR_NAV_ITEMS.filter(
-  (item) => item.href !== "/regras",
+  (item) => ["/", "/gastos", "/transacoes", "/investimentos", "/metas"].includes(item.href),
 );
 
 export function DashboardShell({
   userEmail,
   lastSyncIso,
   quickAccounts = [],
+  chatProviders = [],
   children,
 }: DashboardShellProps) {
   const pathname = usePathname();
   const router = useRouter();
-  const { currency, setCurrency, privacyMode, togglePrivacyMode, usdBrlRate } =
+  const { currency, setCurrency, privacyMode, togglePrivacyMode, usdBrlRate, rateAvailable } =
     useCurrency();
   const { theme, toggleTheme } = useTheme();
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -98,12 +116,13 @@ export function DashboardShell({
   const [toastMessage, setToastMessage] = useState<{
     text: string;
     isError?: boolean;
+    warnings?: string[];
   } | null>(null);
   const [isSyncing, startSyncTransition] = useTransition();
 
   useEffect(() => {
-    if (!toastMessage) return;
-    const timer = setTimeout(() => setToastMessage(null), 4000);
+    if (!toastMessage || toastMessage.isError || toastMessage.warnings?.length) return;
+    const timer = setTimeout(() => setToastMessage(null), 5000);
     return () => clearTimeout(timer);
   }, [toastMessage]);
 
@@ -112,12 +131,15 @@ export function DashboardShell({
     startSyncTransition(async () => {
       try {
         const result = await triggerManualSyncAction();
-        setToastMessage({
-          text:
-            result.updated > 0
-              ? `Sincronizado (${result.updated} atualizações)`
-              : "Sincronizado com sucesso",
-        });
+        const state = "state" in result ? result.state : undefined;
+        const warnings = result.warnings ?? [];
+        const text =
+          state === "BUSY" ? "Sincronização em andamento" :
+          state === "FAILED" ? "Falha na sincronização" :
+          !result.ok || warnings.length ? "Sincronização com pendências" :
+          result.updated > 0 ? `Sincronização concluída (${result.updated} atualizações)` :
+          "Sincronização concluída";
+        setToastMessage({ text, isError: !result.ok || warnings.length > 0, warnings });
         router.refresh();
       } catch {
         setToastMessage({
@@ -178,6 +200,7 @@ export function DashboardShell({
               <Link
                 key={item.href}
                 href={item.href}
+                aria-current={isActive ? "page" : undefined}
                 onClick={() => setMobileOpen(false)}
                 className={cn(
                   "group relative flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors duration-150",
@@ -244,11 +267,17 @@ export function DashboardShell({
         </div>
 
         <div className="space-y-0.5 px-1.5 text-[11px] text-muted-foreground">
-          <div className="truncate font-medium text-foreground">{userEmail}</div>
-          <div className="tabular-nums">
-            USD/BRL ref.: R$ {usdBrlRate.toFixed(2)}
-          </div>
-          <div className="tabular-nums">Sync: {formattedLastSync}</div>
+          {privacyMode ? (
+            <div>Modo discreto</div>
+          ) : (
+            <>
+              <div className="truncate font-medium text-foreground">{userEmail}</div>
+              <div className="tabular-nums">
+                Referência USD/BRL {rateAvailable ? `R$ ${usdBrlRate.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "indisponível"}
+              </div>
+              <div className="tabular-nums">Último sucesso de conta {formattedLastSync}</div>
+            </>
+          )}
           <div className="tabular-nums">Vault v{packageJson.version}</div>
         </div>
 
@@ -328,9 +357,15 @@ export function DashboardShell({
                 size="icon"
                 variant="ghost"
                 className="h-8 w-8 text-muted-foreground hover:text-foreground"
-                onClick={togglePrivacyMode}
-                title={privacyMode ? "Mostrar valores" : "Ocultar valores"}
-                aria-label={privacyMode ? "Mostrar valores" : "Ocultar valores"}
+                onClick={() => {
+                  setChatOpen(false);
+                  setQuickTxOpen(false);
+                  setToastMessage(null);
+                  togglePrivacyMode();
+                }}
+                title={privacyMode ? "Mostrar dados financeiros" : "Ativar modo discreto"}
+                aria-label={privacyMode ? "Mostrar dados financeiros" : "Ativar modo discreto"}
+                aria-pressed={privacyMode}
               >
                 {privacyMode ? (
                   <EyeOff className="h-4 w-4 text-gold" />
@@ -347,6 +382,7 @@ export function DashboardShell({
                 <button
                   type="button"
                   onClick={() => setCurrency("BRL")}
+                  aria-pressed={currency === "BRL"}
                   className={cn(
                     "rounded-md px-2 py-1 text-[11px] font-medium transition-colors duration-150 sm:px-2.5 sm:text-xs",
                     currency === "BRL"
@@ -359,8 +395,11 @@ export function DashboardShell({
                 <button
                   type="button"
                   onClick={() => setCurrency("USD")}
+                  disabled={!rateAvailable}
+                  title={rateAvailable ? undefined : "Câmbio observado indisponível"}
+                  aria-pressed={currency === "USD"}
                   className={cn(
-                    "rounded-md px-2 py-1 text-[11px] font-medium transition-colors duration-150 sm:px-2.5 sm:text-xs",
+                    "disabled:opacity-45 rounded-md px-2 py-1 text-[11px] font-medium transition-colors duration-150 sm:px-2.5 sm:text-xs",
                     currency === "USD"
                       ? "border border-gold/25 bg-card text-gold shadow-xs"
                       : "text-muted-foreground hover:text-foreground",
@@ -406,6 +445,7 @@ export function DashboardShell({
                 variant="default"
                 className="h-8 px-2.5 sm:px-3"
                 onClick={() => setQuickTxOpen(true)}
+                disabled={privacyMode}
                 aria-label="Novo lançamento"
               >
                 <Plus className="h-4 w-4 sm:mr-1" />
@@ -421,6 +461,7 @@ export function DashboardShell({
                   chatOpen && "border-gold bg-gold/25",
                 )}
                 onClick={() => setChatOpen((prev) => !prev)}
+                disabled={privacyMode}
                 title="Vault AI"
                 aria-label="Abrir Vault AI"
               >
@@ -435,10 +476,10 @@ export function DashboardShell({
 
         <main className="mx-auto w-full max-w-7xl overflow-x-clip px-3.5 py-4 pb-[calc(6.75rem+env(safe-area-inset-bottom))] sm:px-6 sm:py-6 lg:pb-8">
           {/* Mobile Subtle Sync Strip on Home */}
-          {pathname === "/" ? (
+          {pathname === "/" && !privacyMode ? (
             <div className="mb-3 flex items-center justify-between gap-2 rounded-lg border bg-card px-3 py-2 text-[11px] text-muted-foreground lg:hidden">
               <span className="truncate tabular-nums">
-                Atualizado: <strong className="text-foreground">{formattedLastSync}</strong>
+                Última conta <strong className="text-foreground">{formattedLastSync}</strong>
               </span>
               <div className="flex shrink-0 items-center gap-3">
                 <Link
@@ -463,7 +504,16 @@ export function DashboardShell({
             </div>
           ) : null}
 
-          {children}
+          <PrivateFinancialContent fallback={(
+            <section aria-label="Modo discreto" className="mx-auto mt-6 max-w-md space-y-3 rounded-xl border bg-card px-5 py-6">
+              <EyeOff aria-hidden="true" className="h-5 w-5 text-gold" />
+              <h1 className="text-base font-semibold">Modo discreto</h1>
+              <p className="text-sm text-muted-foreground">Os dados financeiros estão ocultos nesta tela.</p>
+              <Button type="button" variant="outline" onClick={togglePrivacyMode}>Mostrar dados</Button>
+            </section>
+          )}>
+            {children}
+          </PrivateFinancialContent>
         </main>
       </div>
 
@@ -483,6 +533,7 @@ export function DashboardShell({
             <Link
               key={item.href}
               href={item.href}
+              aria-current={isActive ? "page" : undefined}
               className={cn(
                 "flex min-w-[56px] flex-col items-center gap-0.5 rounded-md px-2 py-1 text-[10px] font-medium transition-all duration-150 active:scale-95",
                 isActive
@@ -497,33 +548,45 @@ export function DashboardShell({
         })}
       </nav>
 
-      {/* Toast Feedback Banner */}
       {toastMessage ? (
         <div
           role="status"
           className={cn(
-            "fixed top-[calc(4.5rem+env(safe-area-inset-top))] right-4 z-50 flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-medium shadow-lg",
-            toastMessage.isError
-              ? "border-destructive/40 bg-destructive text-destructive-foreground"
-              : "border-gold/30 bg-card text-foreground",
+            "fixed top-[calc(4.5rem+env(safe-area-inset-top))] right-3 left-3 z-50 flex max-h-[60dvh] items-start gap-2 overflow-y-auto rounded-lg border bg-card px-3 py-2 text-xs shadow-lg sm:left-auto sm:w-96",
+            toastMessage.isError ? "border-destructive/40 text-foreground" : "border-gold/30 text-foreground",
           )}
         >
-          <CheckCircle2 className="h-4 w-4 shrink-0 text-gold" />
-          <span>{toastMessage.text}</span>
+          {toastMessage.isError ? (
+            <AlertTriangle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
+          ) : <CheckCircle2 aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-gold" />}
+          <div className="min-w-0 flex-1 space-y-1">
+            <p className="font-semibold">{privacyMode ? "Atualização da sincronização" : toastMessage.text}</p>
+            {!privacyMode && toastMessage.warnings?.length ? (
+              <ul className="space-y-1 text-muted-foreground">
+                {toastMessage.warnings.map((warning, index) => <li key={index}>{warning}</li>)}
+              </ul>
+            ) : null}
+          </div>
+          <Button variant="ghost" size="icon" aria-label="Dispensar aviso" onClick={() => setToastMessage(null)} className="h-6 w-6 shrink-0">
+            <X className="h-3.5 w-3.5" />
+          </Button>
         </div>
       ) : null}
 
-      <QuickTransactionDialog
-        open={quickTxOpen}
-        onOpenChange={setQuickTxOpen}
-        accounts={quickAccounts}
-        onSuccess={(text) => setToastMessage({ text })}
-      />
+      {!privacyMode && (
+        <QuickTransactionDialog
+          open={quickTxOpen}
+          onOpenChange={setQuickTxOpen}
+          accounts={quickAccounts}
+          onSuccess={(text) => setToastMessage({ text })}
+        />
+      )}
 
       <PortfolioChatDrawer
-        open={chatOpen}
+        open={!privacyMode && chatOpen}
         onOpenChange={setChatOpen}
         hideFloatingButton
+        providers={chatProviders}
       />
     </div>
   );

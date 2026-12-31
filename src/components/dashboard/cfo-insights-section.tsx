@@ -157,7 +157,11 @@ export function CfoInsightsSection({
   const alertsCount = recommendations.filter(
     (r) => r.severity === "critical" || r.severity === "warning",
   ).length;
-  const leaksCount = silentLeakAudit?.findings.length ?? 0;
+  const auditIsPartial = Boolean(silentLeakAudit?.pendingTransactions);
+  const leaksCount = auditIsPartial ? 0 : silentLeakAudit?.findings.length ?? 0;
+  const cfoLink = cfoInsight
+    ? `/transacoes?month=${encodeURIComponent(cfoInsight.monthKey)}&personal=1`
+    : null;
 
   return (
     <Card>
@@ -252,7 +256,7 @@ export function CfoInsightsSection({
               </div>
             ) : (
               <div className="rounded-lg border border-dashed p-5 text-center text-xs text-muted-foreground">
-                Tudo equilibrado por aqui — nenhum alerta crítico no momento.
+                Nenhuma recomendação disponível para a base atual.
               </div>
             )}
           </TabsContent>
@@ -264,10 +268,10 @@ export function CfoInsightsSection({
                 <Bot className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
                 <span>
                   {cfoInsight
-                    ? `Fechamento ${cfoInsight.monthKey} (${cfoInsight.modelUsed}) em ${new Date(
+                    ? `Diagnóstico ${cfoInsight.monthKey} (${cfoInsight.modelUsed}) em ${new Date(
                         cfoInsight.updatedAtIso,
                       ).toLocaleDateString("pt-BR")}`
-                    : "Diagnóstico mensal estruturado em 3 blocos práticos."}
+                    : "Diagnóstico mensal dos lançamentos pessoais."}
                 </span>
               </div>
 
@@ -288,6 +292,7 @@ export function CfoInsightsSection({
             </div>
 
             {cfoInsight ? (
+              <>
               <div className="grid gap-3 md:grid-cols-3">
                 <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3">
                   <div className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
@@ -319,13 +324,18 @@ export function CfoInsightsSection({
                   </p>
                 </div>
               </div>
+              {cfoLink && (
+                <Button asChild size="sm" variant="outline">
+                  <Link href={cfoLink}>
+                    Conferir lançamentos da competência
+                    <ArrowRight className="ml-1.5 h-3.5 w-3.5" />
+                  </Link>
+                </Button>
+              )}
+              </>
             ) : (
               <div className="rounded-lg border border-dashed p-5 text-center text-xs text-muted-foreground">
-                Nenhum fechamento mensal salvo ainda. Clique em{" "}
-                <strong className="text-foreground">
-                  Gerar / Atualizar Análise
-                </strong>{" "}
-                para consolidar o último mês fechado.
+                Gere um diagnóstico com a base atual para conferir a última competência concluída no calendário.
               </div>
             )}
           </TabsContent>
@@ -340,7 +350,7 @@ export function CfoInsightsSection({
                     ? silentLeakAudit.headline
                     : "Audita reajustes silenciosos em assinaturas e microgastos frequentes."}
                 </span>
-                {silentLeakAudit &&
+                {silentLeakAudit && !auditIsPartial &&
                 silentLeakAudit.totalEstimatedAnnualImpactBrl > 0 ? (
                   <Badge variant="secondary">
                     Impacto est.:{" "}
@@ -375,7 +385,7 @@ export function CfoInsightsSection({
                   {silentLeakAudit.summary}
                 </p>
 
-                {silentLeakAudit.findings.length > 0 ? (
+                {!auditIsPartial && silentLeakAudit.findings.length > 0 ? (
                   <div className="grid gap-2.5 md:grid-cols-2 lg:grid-cols-3">
                     {silentLeakAudit.findings.slice(0, 6).map((item) => (
                       <div

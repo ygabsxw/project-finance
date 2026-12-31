@@ -1,116 +1,78 @@
 import { createServerClient, type CookieOptions } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
-import { isAuthorizedEmail } from "@/lib/auth-email";
+import { MFA_PATH } from "@/lib/auth-email";
+import { getVaultSession } from "@/lib/auth-session";
 
-const PUBLIC_PATHS = new Set(["/login"]);
-const BEARER_AUTH_PREFIXES = ["/api/cron/sync", "/api/webhook/shortcut"];
-
-function isPublicOrBearerRoute(pathname: string): boolean {
-  if (PUBLIC_PATHS.has(pathname)) {
-    return true;
-  }
-
-  return BEARER_AUTH_PREFIXES.some(
-    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
-  );
-}
+const LOGIN_PATH = "/login";
+const BEARER_ROUTES = new Set(["/api/cron/sync", "/api/webhook/shortcut"]);
 
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
-
   if (
     pathname.startsWith("/_next") ||
     pathname === "/manifest.json" ||
-    pathname.startsWith("/icons/")
+    pathname.startsWith("/icons/") ||
+    BEARER_ROUTES.has(pathname)
   ) {
     return NextResponse.next();
   }
 
-  // Cron and webhook endpoints authenticate via Bearer token in their route handlers.
-  if (
-    BEARER_AUTH_PREFIXES.some(
-      (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
-    )
-  ) {
-    return NextResponse.next();
+  const isApi = pathname.startsWith("/api/");
+  const isAuthPage = pathname === LOGIN_PATH || pathname === MFA_PATH;
+  let response = NextResponse.next({ request });
+
+  function carryCookies(target: NextResponse) {
+    for (const cookie of response.cookies.getAll()) target.cookies.set(cookie);
+    target.headers.set("Cache-Control", "no-store");
+    return target;
   }
 
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-
-  if (!supabaseUrl || !supabaseAnonKey) {
-    if (pathname === "/login") {
-      return NextResponse.next();
-    }
-    const loginUrl = request.nextUrl.clone();
-    loginUrl.pathname = "/login";
-    loginUrl.searchParams.set("error", "config");
-    return NextResponse.redirect(loginUrl);
+  function redirectTo(path: string, error?: string) {
+    const url = request.nextUrl.clone();
+    url.pathname = path;
+    url.search = "";
+    if (error) url.searchParams.set("error", error);
+    return carryCookies(NextResponse.redirect(url, 303));
   }
 
-  let response = NextResponse.next({
-    request,
-  });
+  function denyApi() {
+    return carryCookies(NextResponse.json({ error: "Acesso não autorizado." }, { status: 401 }));
+  }
 
-  const supabase = createServerClient(supabaseUrl, supabaseAnonKey, {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  if (!url || !anonKey) {
+    if (pathname === LOGIN_PATH) return response;
+    return isApi ? denyApi() : redirectTo(LOGIN_PATH, "config");
+  }
+
+  const supabase = createServerClient(url, anonKey, {
     cookies: {
-      getAll() {
-        return request.cookies.getAll();
-      },
-      setAll(
-        cookiesToSet: Array<{
-          name: string;
-          value: string;
-          options: CookieOptions;
-        }>,
-      ) {
-        cookiesToSet.forEach(({ name, value }) => {
-          request.cookies.set(name, value);
-        });
-        response = NextResponse.next({
-          request,
-        });
-        cookiesToSet.forEach(({ name, value, options }) => {
-          response.cookies.set(name, value, options);
-        });
+      getAll: () => request.cookies.getAll(),
+      setAll(cookiesToSet: Array<{ name: string; value: string; options: CookieOptions }>) {
+        for (const { name, value } of cookiesToSet) request.cookies.set(name, value);
+        const updated = NextResponse.next({ request });
+        for (const cookie of response.cookies.getAll()) updated.cookies.set(cookie);
+        for (const { name, value, options } of cookiesToSet) updated.cookies.set(name, value, options);
+        response = updated;
       },
     },
   });
 
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  const isLoginPage = pathname === "/login";
-
-  if (!user) {
-    if (isPublicOrBearerRoute(pathname)) {
-      return response;
-    }
-    const loginUrl = request.nextUrl.clone();
-    loginUrl.pathname = "/login";
-    return NextResponse.redirect(loginUrl);
+  const session = await getVaultSession(supabase).catch(() => null);
+  if (session?.status === "AUTHORIZED") {
+    return isAuthPage && request.method === "GET" ? redirectTo("/") : response;
+  }
+  if (session?.status === "MFA_REQUIRED") {
+    if (pathname === MFA_PATH) return response;
+    return isApi ? denyApi() : redirectTo(MFA_PATH);
+  }
+  if (session?.status === "FORBIDDEN") {
+    await supabase.auth.signOut({ scope: "local" }).catch(() => undefined);
   }
 
-  if (!isAuthorizedEmail(user.email)) {
-    await supabase.auth.signOut();
-    if (isLoginPage && request.nextUrl.searchParams.get("error") === "unauthorized") {
-      return response;
-    }
-    const loginUrl = request.nextUrl.clone();
-    loginUrl.pathname = "/login";
-    loginUrl.searchParams.set("error", "unauthorized");
-    return NextResponse.redirect(loginUrl);
-  }
-
-  if (isLoginPage) {
-    const homeUrl = request.nextUrl.clone();
-    homeUrl.pathname = "/";
-    homeUrl.search = "";
-    return NextResponse.redirect(homeUrl);
-  }
-
-  return response;
+  if (pathname === LOGIN_PATH) return response;
+  return isApi ? denyApi() : redirectTo(LOGIN_PATH, session?.status === "FORBIDDEN" ? "acesso" : undefined);
 }
 
 export const config = {

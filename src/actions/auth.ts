@@ -2,12 +2,18 @@
 
 import { redirect } from "next/navigation";
 import { z } from "zod";
-import { isAuthorizedEmail } from "@/lib/auth-guard";
+import { isMfaSetupEnabled, isVaultOwner, MFA_PATH, SIGN_IN_ERROR } from "@/lib/auth-email";
+import { getVaultSession } from "@/lib/auth-session";
 import { createClient } from "@/lib/supabase/server";
 
 const signInSchema = z.object({
-  email: z.string().trim().email("Informe um e-mail válido."),
-  password: z.string().min(6, "Informe sua senha."),
+  email: z.string().trim().email().max(254),
+  password: z.string().min(1).max(256),
+});
+
+const mfaSchema = z.object({
+  factorId: z.string().uuid(),
+  code: z.string().trim().regex(/^\d{6}$/),
 });
 
 export interface AuthActionState {
@@ -15,44 +21,62 @@ export interface AuthActionState {
 }
 
 export async function signInAction(
-  _prevState: AuthActionState,
+  _previousState: AuthActionState,
   formData: FormData,
 ): Promise<AuthActionState> {
   const parsed = signInSchema.safeParse({
     email: formData.get("email"),
     password: formData.get("password"),
   });
+  if (!parsed.success) return { error: SIGN_IN_ERROR };
 
-  if (!parsed.success) {
-    return {
-      error: parsed.error.issues[0]?.message ?? "Dados de acesso inválidos.",
-    };
+  let nextPath: string;
+  try {
+    const supabase = await createClient();
+    const { data, error } = await supabase.auth.signInWithPassword(parsed.data);
+    if (error || !data.user) return { error: SIGN_IN_ERROR };
+    if (!isVaultOwner(data.user)) {
+      await supabase.auth.signOut({ scope: "local" });
+      return { error: SIGN_IN_ERROR };
+    }
+
+    const session = await getVaultSession(supabase);
+    if (session.status === "AUTHORIZED") nextPath = "/";
+    else if (session.status === "MFA_REQUIRED") nextPath = MFA_PATH;
+    else return { error: SIGN_IN_ERROR };
+  } catch {
+    return { error: SIGN_IN_ERROR };
   }
 
-  // Fail fast before hitting Supabase Auth when the e-mail is not the single authorized owner.
-  if (!isAuthorizedEmail(parsed.data.email)) {
-    return {
-      error: "Este e-mail não possui permissão para acessar esta aplicação.",
-    };
-  }
+  redirect(nextPath);
+}
 
-  const supabase = await createClient();
-  const { data, error } = await supabase.auth.signInWithPassword({
-    email: parsed.data.email,
-    password: parsed.data.password,
+export async function verifySecondFactorAction(
+  _previousState: AuthActionState,
+  formData: FormData,
+): Promise<AuthActionState> {
+  const parsed = mfaSchema.safeParse({
+    factorId: formData.get("factorId"),
+    code: formData.get("code"),
   });
+  const failure = { error: "Não foi possível validar o código. Confira o aplicativo autenticador e tente novamente." };
+  if (!parsed.success) return failure;
 
-  if (error || !data.user) {
-    return {
-      error: "Credenciais inválidas. Verifique seu e-mail e senha.",
-    };
-  }
+  try {
+    const supabase = await createClient();
+    const session = await getVaultSession(supabase);
+    if (session.status !== "MFA_REQUIRED") return failure;
+    if (!session.user.factors?.some((factor) =>
+      factor.id === parsed.data.factorId && factor.factor_type === "totp" && factor.status === "verified"
+    )) return failure;
 
-  if (!isAuthorizedEmail(data.user.email)) {
-    await supabase.auth.signOut();
-    return {
-      error: "Este e-mail não possui permissão para acessar esta aplicação.",
-    };
+    const result = await supabase.auth.mfa.challengeAndVerify(parsed.data);
+    if (result.error) return failure;
+
+    const verified = await getVaultSession(supabase);
+    if (verified.status !== "AUTHORIZED") return failure;
+  } catch {
+    return failure;
   }
 
   redirect("/");
@@ -60,6 +84,82 @@ export async function signInAction(
 
 export async function signOutAction(): Promise<void> {
   const supabase = await createClient();
-  await supabase.auth.signOut();
+  await supabase.auth.signOut({ scope: "local" });
   redirect("/login");
+}
+
+const enrollSchema = z.object({
+  label: z.string().trim().min(2).max(32),
+  password: z.string().max(256).optional(),
+});
+
+const enrollmentError = "Não foi possível configurar o autenticador. Confira a sessão e tente novamente.";
+
+export async function startTotpEnrollmentAction(input: unknown) {
+  const data = enrollSchema.safeParse(input);
+  if (!isMfaSetupEnabled() || !data.success) return { ok: false as const, error: enrollmentError };
+
+  try {
+    const supabase = await createClient();
+    const session = await getVaultSession(supabase);
+    if (session.status !== "AUTHORIZED") return { ok: false as const, error: enrollmentError };
+    const alreadyEnrolled = session.user.factors?.some((factor) => factor.status === "verified");
+    if (!alreadyEnrolled) {
+      if (!data.data.password || !session.user.email) return { ok: false as const, error: enrollmentError };
+      const verifiedPassword = await supabase.auth.signInWithPassword({
+        email: session.user.email,
+        password: data.data.password,
+      });
+      if (verifiedPassword.error || verifiedPassword.data.user.id !== session.user.id) {
+        return { ok: false as const, error: enrollmentError };
+      }
+    }
+
+    const enrolled = await supabase.auth.mfa.enroll({
+      factorType: "totp",
+      friendlyName: data.data.label,
+      issuer: "Vault Wealth",
+    });
+    if (enrolled.error) return { ok: false as const, error: enrollmentError };
+    return { ok: true as const, factorId: enrolled.data.id, secret: enrolled.data.totp.secret };
+  } catch {
+    return { ok: false as const, error: enrollmentError };
+  }
+}
+
+export async function finishTotpEnrollmentAction(input: unknown) {
+  const data = mfaSchema.safeParse(input);
+  if (!isMfaSetupEnabled() || !data.success) return { ok: false as const, error: enrollmentError };
+
+  try {
+    const supabase = await createClient();
+    const session = await getVaultSession(supabase);
+    if (session.status !== "AUTHORIZED" || !session.user.factors?.some((factor) =>
+      factor.id === data.data.factorId && factor.factor_type === "totp" && factor.status === "unverified"
+    )) return { ok: false as const, error: enrollmentError };
+
+    const verified = await supabase.auth.mfa.challengeAndVerify(data.data);
+    if (verified.error) return { ok: false as const, error: enrollmentError };
+    return { ok: true as const };
+  } catch {
+    return { ok: false as const, error: enrollmentError };
+  }
+}
+
+export async function cancelTotpEnrollmentAction(input: unknown) {
+  const factorId = z.string().uuid().safeParse(input);
+  if (!isMfaSetupEnabled() || !factorId.success) return { ok: false as const, error: enrollmentError };
+
+  try {
+    const supabase = await createClient();
+    const session = await getVaultSession(supabase);
+    if (session.status !== "AUTHORIZED" || !session.user.factors?.some((factor) =>
+      factor.id === factorId.data && factor.factor_type === "totp" && factor.status === "unverified"
+    )) return { ok: false as const, error: enrollmentError };
+
+    const removal = await supabase.auth.mfa.unenroll({ factorId: factorId.data });
+    return removal.error ? { ok: false as const, error: enrollmentError } : { ok: true as const };
+  } catch {
+    return { ok: false as const, error: enrollmentError };
+  }
 }

@@ -4,9 +4,13 @@ import { createOpenAI } from "@ai-sdk/openai";
 import { generateText, Output, type LanguageModel } from "ai";
 import type { z } from "zod";
 
-export type AiTaskType = "CFO_REPORT" | "CHAT" | "BATCH_CLASSIFY";
+import { authorizedAiProviders } from "./authorization";
+import type { AiProviderId, AiTaskType } from "./purposes";
 
-export type AiProviderId = "google" | "groq" | "openrouter";
+export type { AiProviderId, AiTaskType } from "./purposes";
+
+const TOTAL_BUDGET_MS = 25_000;
+const MODEL_BUDGET_MS = 10_000;
 
 export interface ModelCandidate {
   provider: AiProviderId;
@@ -14,7 +18,7 @@ export interface ModelCandidate {
   label: string;
 }
 
-const TASK_ROUTING: Record<AiTaskType, ModelCandidate[]> = {
+const ROUTING_TEMPLATES: Record<"CFO_REPORT" | "CHAT" | "BATCH_CLASSIFY", ModelCandidate[]> = {
   CFO_REPORT: [
     {
       provider: "google",
@@ -73,6 +77,13 @@ const TASK_ROUTING: Record<AiTaskType, ModelCandidate[]> = {
   ],
 };
 
+const TASK_ROUTING: Record<AiTaskType, ModelCandidate[]> = {
+  ...ROUTING_TEMPLATES,
+  LEAK_AUDIT: ROUTING_TEMPLATES.CFO_REPORT,
+  NEWS_SENTIMENT: ROUTING_TEMPLATES.BATCH_CLASSIFY,
+  PORTFOLIO_ALLOCATION: ROUTING_TEMPLATES.CFO_REPORT,
+};
+
 function getGoogleApiKey(): string | undefined {
   return (
     process.env.GEMINI_API_KEY?.trim() ||
@@ -105,37 +116,35 @@ function buildLanguageModel(candidate: ModelCandidate): LanguageModel | null {
   return openrouter.chat(candidate.modelId);
 }
 
-/**
- * Returns the ordered routing chain for a task, optionally filtered to
- * providers whose API keys are currently configured in process.env.
- */
+/** Configuration metadata without credentials or permission overrides. */
 export function getCandidateModels(
   task: AiTaskType,
   onlyConfigured = false,
 ): ModelCandidate[] {
   const candidates = TASK_ROUTING[task];
-  if (!onlyConfigured) {
-    return candidates;
-  }
-  return candidates.filter((c) => buildLanguageModel(c) !== null);
+  if (!onlyConfigured) return [...candidates];
+
+  return resolveModelsForTask(task).map(({ candidate }) => candidate);
 }
 
-/**
- * Resolves the first available LanguageModel for streaming endpoints (e.g. /api/chat)
- * plus a list of fallback models if the primary fails.
- */
-export function resolveModelsForTask(task: AiTaskType): Array<{
+export function resolveModelsForTask(task: AiTaskType, provider?: AiProviderId): Array<{
   candidate: ModelCandidate;
   model: LanguageModel;
 }> {
+  const authorized = authorizedAiProviders(task);
   const resolved: Array<{ candidate: ModelCandidate; model: LanguageModel }> = [];
   for (const candidate of TASK_ROUTING[task]) {
-    const model = buildLanguageModel(candidate);
-    if (model) {
-      resolved.push({ candidate, model });
+    if (!authorized.has(candidate.provider) || (provider && provider !== candidate.provider)) {
+      continue;
     }
+    const model = buildLanguageModel(candidate);
+    if (model) resolved.push({ candidate, model });
   }
   return resolved;
+}
+
+export function availableAiProviders(task: AiTaskType): AiProviderId[] {
+  return Array.from(new Set(getCandidateModels(task, true).map(({ provider }) => provider)));
 }
 
 export type StructuredAiResult<T> =
@@ -157,11 +166,14 @@ export async function generateStructuredWithFallback<T>(params: {
   if (resolved.length === 0) {
     return {
       ok: false,
-      reason: "Nenhuma chave de IA configurada no ambiente.",
+      reason: "IA externa indisponível para esta finalidade. Verifique a autorização e a configuração do provedor.",
     };
   }
 
+  const deadline = Date.now() + TOTAL_BUDGET_MS;
   for (const { candidate, model } of resolved) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
     try {
       const response = await generateText({
         model,
@@ -169,7 +181,8 @@ export async function generateStructuredWithFallback<T>(params: {
         prompt: params.prompt,
         output: Output.object({ schema: params.schema }),
         maxOutputTokens: params.maxOutputTokens ?? 1200,
-        abortSignal: AbortSignal.timeout(25_000),
+        maxRetries: 0,
+        abortSignal: AbortSignal.timeout(Math.min(MODEL_BUDGET_MS, remaining)),
       });
 
       if (response.output) {
@@ -207,18 +220,22 @@ export async function generateTextWithFallback(params: {
   if (resolved.length === 0) {
     return {
       ok: false,
-      reason: "Nenhuma chave de IA configurada no ambiente.",
+      reason: "IA externa indisponível para esta finalidade. Verifique a autorização e a configuração do provedor.",
     };
   }
 
+  const deadline = Date.now() + TOTAL_BUDGET_MS;
   for (const { candidate, model } of resolved) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
     try {
       const response = await generateText({
         model,
         system: params.system,
         prompt: params.prompt,
         maxOutputTokens: params.maxOutputTokens ?? 1200,
-        abortSignal: AbortSignal.timeout(25_000),
+        maxRetries: 0,
+        abortSignal: AbortSignal.timeout(Math.min(MODEL_BUDGET_MS, remaining)),
       });
 
       if (response.text.trim()) {
