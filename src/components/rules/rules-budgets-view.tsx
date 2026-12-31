@@ -20,7 +20,6 @@ import packageJson from "../../../package.json";
 import {
   deleteBudgetLimitAction,
   deleteClassificationRuleAction,
-  reprocessAllRulesAction,
   toggleClassificationRuleAction,
   upsertBudgetLimitAction,
   upsertClassificationRuleAction,
@@ -207,12 +206,12 @@ export function RulesAndBudgetsView({
           applyRetroactively,
         });
         setRuleDialogOpen(false);
-        setFeedback(
-          res.updatedCount > 0
-            ? `Regra salva e aplicada a ${res.updatedCount} transação(ões).`
-            : "Regra salva com sucesso.",
-        );
-        router.refresh();
+        if (res.preview) {
+          router.push(`/revisao?regra=${encodeURIComponent(res.ruleId)}`);
+        } else {
+          setFeedback("Regra salva com sucesso.");
+          router.refresh();
+        }
       } catch (err) {
         setRuleError(
           err instanceof Error ? err.message : "Erro ao salvar regra.",
@@ -239,14 +238,7 @@ export function RulesAndBudgetsView({
   }
 
   function handleReprocessAll() {
-    setFeedback(null);
-    startTransition(async () => {
-      const res = await reprocessAllRulesAction();
-      setFeedback(
-        `Reprocessamento concluído: ${res.updated} de ${res.processed} transação(ões) atualizada(s).`,
-      );
-      router.refresh();
-    });
+    router.push("/revisao?regra=todas");
   }
 
   function openNewBudgetModal(existing?: BudgetRow) {
@@ -939,7 +931,7 @@ export function RulesAndBudgetsView({
                   onChange={(e) => setApplyRetroactively(e.target.checked)}
                   className="h-4 w-4 rounded border-input"
                 />
-                Aplicar retroativamente às transações existentes
+                Revisar aplicação retroativa às transações existentes
               </label>
             </div>
 

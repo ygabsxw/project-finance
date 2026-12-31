@@ -1,10 +1,10 @@
-import { RecurrenceType, TransactionType } from "@prisma/client";
+import { type Prisma, RecurrenceType, TransactionType } from "@prisma/client";
 import { z } from "zod";
-import { generateStructuredWithFallback } from "@/lib/ai/provider";
-import { sanitizeTransactionForAi } from "@/lib/ai/sanitizer";
+import { generateStructuredWithFallback, getCandidateModels } from "@/lib/ai/provider";
+import { internalCategories, toNumber, type NumericLike } from "@/lib/money";
 import { prisma } from "@/lib/prisma";
 
-export type NumericLike = number | string | { toString(): string };
+export { toNumber, type NumericLike } from "@/lib/money";
 
 export interface ClassifierTransactionInput {
   accountId: string;
@@ -57,35 +57,9 @@ const INTERNAL_TRANSFER_EXPLANATION =
 
 const INVOICE_PAYMENT_TERMS = [
   "PAGAMENTO FATURA",
-  "PGTO CARTAO",
   "PGTO FATURA",
   "PAGAMENTO DE FATURA",
-  "FATURA CARTAO",
 ];
-
-const OWN_ACCOUNT_TRANSFER_TERMS = [
-  "MESMA TITULARIDADE",
-  "TRANSFERENCIA ENTRE CONTAS",
-  "TRANSF ENTRE CONTAS",
-  "TRANSFERENCIA INTERNA",
-  "SAME PERSON TRANSFER",
-  "SAME PERSON",
-  "INTERNAL TRANSFER",
-  "CREDIT CARD PAYMENT",
-];
-
-const TRANSFER_WINDOW_MS = 24 * 60 * 60 * 1000;
-
-/**
- * Converts Prisma Decimal, numeric string, or number into a finite JS number.
- */
-export function toNumber(value: NumericLike): number {
-  if (typeof value === "number") {
-    return value;
-  }
-  const parsed = Number(value.toString());
-  return Number.isFinite(parsed) ? parsed : 0;
-}
 
 /**
  * Normalizes text for accent-insensitive, case-insensitive matching.
@@ -135,70 +109,19 @@ function matchesDayOfMonth(
   return day >= effectiveStart || day <= effectiveEnd;
 }
 
-function detectInternalTransfer(
-  input: ClassifierTransactionInput,
-  counterpartCandidates: ClassifierCounterpartCandidate[],
-): ClassificationResult | null {
-  const normalizedCombined = normalizeText(
-    `${input.rawDescription} ${input.description}`,
-  );
-
-  const isInvoicePayment = INVOICE_PAYMENT_TERMS.some((term) =>
-    normalizedCombined.includes(normalizeText(term)),
-  );
-
-  if (isInvoicePayment) {
-    return {
-      category: "Pagamento de Fatura",
-      recurrenceType: RecurrenceType.NONE,
-      isRecurring: false,
-      isInternalTransfer: true,
-      explanation: INTERNAL_TRANSFER_EXPLANATION,
-      ruleId: null,
-    };
+function detectInvoicePayment(input: ClassifierTransactionInput): ClassificationResult | null {
+  const description = normalizeText(`${input.rawDescription} ${input.description}`);
+  if (!INVOICE_PAYMENT_TERMS.some((term) => description.includes(normalizeText(term)))) {
+    return null;
   }
-
-  const inputAbsAmount = Math.abs(toNumber(input.amount));
-  const inputTime = input.date.getTime();
-
-  const hasCounterpart = counterpartCandidates.some((candidate) => {
-    if (candidate.accountId === input.accountId) {
-      return false;
-    }
-    if (candidate.type === input.type) {
-      return false;
-    }
-
-    const candidateAbsAmount = Math.abs(toNumber(candidate.amount));
-    if (Math.abs(candidateAbsAmount - inputAbsAmount) > 0.01) {
-      return false;
-    }
-
-    const timeDiff = Math.abs(candidate.date.getTime() - inputTime);
-    return timeDiff <= TRANSFER_WINDOW_MS;
-  });
-
-  const normalizedCategory = normalizeText(input.suggestedCategory ?? "");
-  const hasExplicitOwnTransferTerm = OWN_ACCOUNT_TRANSFER_TERMS.some((term) => {
-    const normalizedTerm = normalizeText(term);
-    return (
-      normalizedCombined.includes(normalizedTerm) ||
-      normalizedCategory.includes(normalizedTerm)
-    );
-  });
-
-  if (hasCounterpart || hasExplicitOwnTransferTerm) {
-    return {
-      category: "Transferência Interna",
-      recurrenceType: RecurrenceType.NONE,
-      isRecurring: false,
-      isInternalTransfer: true,
-      explanation: INTERNAL_TRANSFER_EXPLANATION,
-      ruleId: null,
-    };
-  }
-
-  return null;
+  return {
+    category: "Pagamento de Fatura",
+    recurrenceType: RecurrenceType.NONE,
+    isRecurring: false,
+    isInternalTransfer: true,
+    explanation: INTERNAL_TRANSFER_EXPLANATION,
+    ruleId: null,
+  };
 }
 
 function ruleMatchesTransaction(
@@ -267,16 +190,16 @@ function buildFallbackExplanation(input: ClassifierTransactionInput): string {
 
 /**
  * Classifies a transaction in 3 ordered stages:
- * 1) Internal transfers & credit card bill payments deduplication
+ * 1) Explicit credit card bill payment description
  * 2) Active ClassificationRule evaluation ordered by descending priority
  * 3) Descriptive fallback preserving suggestedCategory (or "Outros")
  */
 export function classifyTransaction(
   input: ClassifierTransactionInput,
   rules: ClassificationRuleInput[],
-  counterpartCandidates: ClassifierCounterpartCandidate[] = [],
+  _counterpartCandidates: ClassifierCounterpartCandidate[] = [],
 ): ClassificationResult {
-  const internalMatch = detectInternalTransfer(input, counterpartCandidates);
+  const internalMatch = detectInvoicePayment(input);
   if (internalMatch) {
     return internalMatch;
   }
@@ -298,7 +221,10 @@ export function classifyTransaction(
     }
   }
 
-  const fallbackCategory = input.suggestedCategory?.trim() || "Outros";
+  const suggestedCategory = input.suggestedCategory?.trim();
+  const fallbackCategory = suggestedCategory && internalCategories.some(
+    (category) => normalizeText(category) === normalizeText(suggestedCategory),
+  ) ? "Transferência" : suggestedCategory || "Outros";
   return {
     category: fallbackCategory,
     recurrenceType: RecurrenceType.NONE,
@@ -311,103 +237,80 @@ export function classifyTransaction(
 
 export interface ReprocessOptions {
   ruleId?: string;
-  onlyUncategorized?: boolean;
+  from?: Date;
+  until?: Date;
+  ids?: string[];
 }
 
-export interface ReprocessSummary {
-  processed: number;
-  updated: number;
+export function classificationFields(tx: ClassificationResult): ClassificationResult {
+  return {
+    category: tx.category,
+    recurrenceType: tx.recurrenceType,
+    isRecurring: tx.isRecurring,
+    isInternalTransfer: tx.isInternalTransfer,
+    explanation: tx.explanation,
+    ruleId: tx.ruleId,
+  };
 }
 
-/**
- * Re-evaluates persisted transactions against active ClassificationRules (or a newly
- * created rule) and updates only rows whose classification changed.
- */
-export async function reprocessTransactionsWithRules(
-  options: ReprocessOptions = {},
-): Promise<ReprocessSummary> {
-  const activeRules = await prisma.classificationRule.findMany({
+export function preserveManualClassification(
+  current: ClassificationResult,
+  proposed: ClassificationResult,
+  manualFields: readonly string[],
+): ClassificationResult {
+  const fields = new Set(manualFields);
+  const preserveTransfer = fields.has("isInternalTransfer");
+  const preserveRecurrence = fields.has("recurrenceType");
+  return {
+    category: fields.has("category") ? current.category : proposed.category,
+    recurrenceType: preserveRecurrence ? current.recurrenceType : proposed.recurrenceType,
+    isRecurring: preserveRecurrence ? current.isRecurring : proposed.isRecurring,
+    isInternalTransfer: preserveTransfer ? current.isInternalTransfer : proposed.isInternalTransfer,
+    explanation: fields.has("explanation") ? current.explanation : proposed.explanation,
+    ruleId: fields.has("category") || preserveRecurrence || preserveTransfer || fields.has("explanation")
+      ? current.ruleId
+      : proposed.ruleId,
+  };
+}
+
+export const MAX_RULE_PREVIEW_ROWS = 2000;
+
+export async function planRuleChanges(
+  db: Prisma.TransactionClient,
+  options: ReprocessOptions,
+) {
+  const rules = await db.classificationRule.findMany({
+    where: { isActive: true },
+    orderBy: [{ priority: "desc" }, { id: "asc" }],
+  });
+  const transactions = await db.transaction.findMany({
     where: {
-      isActive: true,
-      ...(options.ruleId ? { id: options.ruleId } : {}),
+      reconciliation: "CONFIRMED",
+      // No legacy per-field provenance exists. Preserve these decisions until reviewed.
+      source: { not: "LEGACY" },
+      ...(options.ids ? { id: { in: options.ids } } : {}),
+      ...(options.from || options.until
+        ? { date: { gte: options.from, lt: options.until } }
+        : {}),
     },
-    orderBy: { priority: "desc" },
+    include: { account: { select: { institution: true } } },
+    orderBy: [{ date: "asc" }, { id: "asc" }],
+    take: MAX_RULE_PREVIEW_ROWS + 1,
   });
 
-  const transactions = await prisma.transaction.findMany({
-    where: options.onlyUncategorized ? { category: "Outros" } : undefined,
-    include: {
-      account: {
-        select: {
-          institution: true,
-        },
-      },
-    },
-    orderBy: { date: "asc" },
-  });
-
-  let updated = 0;
-
-  for (const tx of transactions) {
-    const txTime = tx.date.getTime();
-    const counterparts: ClassifierCounterpartCandidate[] = transactions.filter(
-      (candidate) =>
-        candidate.id !== tx.id &&
-        Math.abs(candidate.date.getTime() - txTime) <= TRANSFER_WINDOW_MS,
-    );
-
-    const next = classifyTransaction(
-      {
-        accountId: tx.accountId,
-        institution: tx.account.institution,
-        date: tx.date,
-        amount: tx.amount,
-        type: tx.type,
-        description: tx.description,
-        rawDescription: tx.rawDescription,
-        suggestedCategory: tx.category,
-      },
-      activeRules,
-      counterparts,
-    );
-
-    // When filtering by a single newly created rule, skip rows that didn't match it
-    // unless they were already marked as internal transfers.
-    if (options.ruleId && next.ruleId !== options.ruleId && !next.isInternalTransfer) {
-      continue;
-    }
-
-    const hasChanged =
-      next.category !== tx.category ||
-      next.recurrenceType !== tx.recurrenceType ||
-      next.isRecurring !== tx.isRecurring ||
-      next.isInternalTransfer !== tx.isInternalTransfer ||
-      next.explanation !== tx.explanation ||
-      next.ruleId !== tx.ruleId;
-
-    if (!hasChanged) {
-      continue;
-    }
-
-    await prisma.transaction.update({
-      where: { id: tx.id },
-      data: {
-        category: next.category,
-        recurrenceType: next.recurrenceType,
-        isRecurring: next.isRecurring,
-        isInternalTransfer: next.isInternalTransfer,
-        explanation: next.explanation,
-        ruleId: next.ruleId,
-      },
-    });
-
-    updated += 1;
+  if (transactions.length > MAX_RULE_PREVIEW_ROWS) {
+    throw new Error("Reduza o intervalo para revisar até 2.000 lançamentos por lote.");
   }
 
-  return {
-    processed: transactions.length,
-    updated,
-  };
+  const changes = transactions.flatMap((tx) => {
+    const classified = classifyTransaction({ ...tx, institution: tx.account.institution, suggestedCategory: tx.category }, rules);
+    if (!classified.ruleId || (options.ruleId && classified.ruleId !== options.ruleId)) return [];
+    const before = classificationFields(tx);
+    const after = preserveManualClassification(before, classified, tx.manualFields);
+    if ((Object.keys(before) as Array<keyof ClassificationResult>).every((key) => before[key] === after[key])) return [];
+    return [{ id: tx.id, updatedAt: tx.updatedAt.toISOString(), before, after, description: tx.description }];
+  });
+  return { processed: transactions.length, changes };
 }
 
 export interface AiBatchClassifyResult {
@@ -438,6 +341,22 @@ const ALLOWED_AI_CATEGORIES = [
   "Outros",
 ] as const;
 
+const CLASSIFICATION_CLUES: ReadonlyArray<readonly [string, RegExp]> = [
+  ["ALIMENTACAO", /restaurante|lanchonete|padaria|pizzaria/],
+  ["MERCADO", /supermercado|mercearia|atacarejo/],
+  ["TRANSPORTE", /combustivel|auto posto|pedagio|estacionamento/],
+  ["SAUDE", /farmacia|drogaria|clinica|hospital/],
+  ["EDUCACAO", /universidade|colegio|escola|curso/],
+  ["ASSINATURA", /assinatura|mensalidade/],
+  ["SALARIO", /salario|folha de pagamento/],
+  ["TRANSFERENCIA", /\bpix\b|\bted\b/],
+];
+
+export function classificationClues(description: string) {
+  const normalized = normalizeText(description);
+  return CLASSIFICATION_CLUES.flatMap(([label, pattern]) => pattern.test(normalized) ? [label] : []);
+}
+
 const aiClassificationBatchSchema = z.object({
   items: z.array(
     z.object({
@@ -458,10 +377,17 @@ export async function classifyUnknownTransactionsWithAi(
 ): Promise<AiBatchClassifyResult> {
   const limit = Math.min(Math.max(options.limit ?? 15, 1), 30);
 
+  if (getCandidateModels("BATCH_CLASSIFY", true).length === 0) {
+    return { skipped: true, reason: "IA externa desabilitada para classificação.", candidates: 0, updated: 0 };
+  }
+
   const candidates = await prisma.transaction.findMany({
     where: {
       isInternalTransfer: false,
       ruleId: null,
+      reconciliation: "CONFIRMED",
+      source: { not: "LEGACY" },
+      NOT: [{ manualFields: { hasSome: ["category", "explanation"] } }, { explanation: { startsWith: "[IA]" } }],
       category: {
         in: [
           "Outros",
@@ -470,18 +396,6 @@ export async function classifyUnknownTransactionsWithAi(
           "Uncategorized",
           "Sem Categoria",
         ],
-      },
-      NOT: {
-        explanation: {
-          startsWith: "[IA]",
-        },
-      },
-    },
-    include: {
-      account: {
-        select: {
-          institution: true,
-        },
       },
     },
     orderBy: { date: "desc" },
@@ -496,18 +410,10 @@ export async function classifyUnknownTransactionsWithAi(
     };
   }
 
-  const sanitizedBatch = candidates.map((tx) => ({
-    id: tx.id,
-    ...sanitizeTransactionForAi({
-      date: tx.date,
-      amount: toNumber(tx.amount),
-      type: tx.type,
-      category: tx.category,
-      description: tx.description || tx.rawDescription,
-      institution: tx.account.institution,
-      isRecurring: tx.isRecurring,
-      recurrenceType: tx.recurrenceType,
-    }),
+  const sanitizedBatch = candidates.map((tx, index) => ({
+    id: String(index + 1),
+    type: tx.type,
+    clues: classificationClues(tx.description + " " + tx.rawDescription),
   }));
 
   const aiResult = await generateStructuredWithFallback({
@@ -515,7 +421,7 @@ export async function classifyUnknownTransactionsWithAi(
     schema: aiClassificationBatchSchema,
     system: [
       "Você é um classificador financeiro pessoal brasileiro.",
-      "Receberá um lote JSON de transações bancárias já anonimizadas.",
+      "Receberá um lote JSON com direção e pistas de categoria, sem descrição original.",
       "Para cada item, escolha a melhor categoria dentro da lista permitida, escreva uma explicação curta em português (ex.: 'Possível gasto com delivery ou alimentação') e informe confidence de 0 a 1.",
       "Se não houver pista suficiente (ex.: transferência genérica sem estabelecimento identificável), mantenha 'Outros' com confidence abaixo de 0.6.",
     ].join(" "),
@@ -532,7 +438,7 @@ export async function classifyUnknownTransactionsWithAi(
     };
   }
 
-  const candidateById = new Map(candidates.map((tx) => [tx.id, tx]));
+  const candidateById = new Map(candidates.map((tx, index) => [String(index + 1), tx]));
   let updated = 0;
 
   for (const item of aiResult.data.items) {
@@ -549,14 +455,14 @@ export async function classifyUnknownTransactionsWithAi(
       continue;
     }
 
-    await prisma.transaction.update({
-      where: { id: candidate.id },
+    const result = await prisma.transaction.updateMany({
+      where: { id: candidate.id, updatedAt: candidate.updatedAt },
       data: {
         category: item.category,
         explanation: `[IA] ${item.explanation}`,
       },
     });
-    updated += 1;
+    updated += result.count;
   }
 
   return {

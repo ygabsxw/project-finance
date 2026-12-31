@@ -1,20 +1,19 @@
 "use server";
 
-import { RecurrenceType, TransactionType } from "@prisma/client";
+import { AccountOwnership, AccountType, RecurrenceType, TransactionType } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { requireAuthorizedUser } from "@/lib/auth-guard";
 import {
   classifyTransaction,
-  reprocessTransactionsWithRules,
 } from "@/lib/engines/classifier";
-import { upsertDailyNetWorthSnapshot } from "@/lib/engines/snapshot";
 import { prisma } from "@/lib/prisma";
 
 const createTransactionSchema = z.object({
   accountId: z.string().min(1, "Selecione uma conta."),
-  date: z.string().min(1, "Informe a data."),
-  amount: z.coerce.number().positive("O valor deve ser maior que zero."),
+  date: z.string().date("Informe uma data válida."),
+  fxRate: z.number().finite().positive().max(100_000).optional(),
+  amount: z.coerce.number().finite().positive("O valor deve ser maior que zero.").max(10_000_000),
   type: z.nativeEnum(TransactionType),
   description: z.string().trim().min(2, "Informe a descrição.").max(180),
   category: z.string().trim().max(80).optional(),
@@ -57,7 +56,7 @@ const createRuleFromTxSchema = z.object({
   generatedExplanation: z.string().trim().min(3, "Informe a explicação.").max(300),
   isInternalTransfer: z.boolean().default(false),
   priority: z.number().int().min(0).max(1000).default(50),
-  applyRetroactively: z.boolean().default(true),
+  applyRetroactively: z.boolean().default(false),
 });
 
 function revalidateFinanceRoutes() {
@@ -65,6 +64,9 @@ function revalidateFinanceRoutes() {
   revalidatePath("/gastos");
   revalidatePath("/transacoes");
   revalidatePath("/regras");
+  revalidatePath("/revisao");
+  revalidatePath("/metas");
+  revalidatePath("/fechamento");
 }
 
 export async function createManualTransactionAction(input: unknown) {
@@ -73,7 +75,7 @@ export async function createManualTransactionAction(input: unknown) {
 
   const account = await prisma.account.findUnique({
     where: { id: data.accountId },
-    select: { id: true, institution: true },
+    select: { id: true, institution: true, currency: true },
   });
 
   if (!account) {
@@ -90,20 +92,6 @@ export async function createManualTransactionAction(input: unknown) {
     orderBy: { priority: "desc" },
   });
 
-  const windowStart = new Date(txDate.getTime() - 24 * 60 * 60 * 1000);
-  const windowEnd = new Date(txDate.getTime() + 24 * 60 * 60 * 1000);
-  const counterparts = await prisma.transaction.findMany({
-    where: {
-      date: { gte: windowStart, lte: windowEnd },
-    },
-    select: {
-      accountId: true,
-      date: true,
-      amount: true,
-      type: true,
-    },
-  });
-
   const autoClassified = classifyTransaction(
     {
       accountId: account.id,
@@ -116,7 +104,6 @@ export async function createManualTransactionAction(input: unknown) {
       suggestedCategory: data.category,
     },
     activeRules,
-    counterparts,
   );
 
   const finalCategory = data.category?.trim() || autoClassified.category;
@@ -132,6 +119,21 @@ export async function createManualTransactionAction(input: unknown) {
       accountId: account.id,
       date: txDate,
       amount: data.amount.toFixed(2),
+      originalAmount: data.amount.toFixed(2),
+      settledAmount: data.amount.toFixed(2),
+      originalCurrency: account.currency,
+      accountCurrency: account.currency,
+      ...(account.currency !== "BRL" && data.fxRate
+        ? { fxRate: data.fxRate, fxSource: "MANUAL", fxDate: txDate }
+        : {}),
+      source: "MANUAL",
+      manualFields: [
+        "description",
+        ...(data.category?.trim() ? ["category"] : []),
+        ...(data.explanation?.trim() ? ["explanation"] : []),
+        ...(data.recurrenceType !== undefined ? ["recurrenceType"] : []),
+        ...(data.isInternalTransfer !== undefined ? ["isInternalTransfer"] : []),
+      ],
       type: data.type,
       category: finalCategory,
       description: data.description,
@@ -144,7 +146,6 @@ export async function createManualTransactionAction(input: unknown) {
     },
   });
 
-  await upsertDailyNetWorthSnapshot();
   revalidateFinanceRoutes();
 
   return { ok: true };
@@ -154,19 +155,34 @@ export async function updateTransactionInlineAction(input: unknown) {
   await requireAuthorizedUser();
   const data = updateInlineSchema.parse(input);
 
-  await prisma.transaction.update({
-    where: { id: data.id },
+  const current = await prisma.transaction.findUniqueOrThrow({ where: { id: data.id } });
+  if (current.matchedAt && data.isInternalTransfer !== undefined && current.isInternalTransfer !== data.isInternalTransfer) {
+    throw new Error("Revise a conciliação antes de alterar uma transferência confirmada.");
+  }
+
+  const fields = new Set(current.manualFields);
+  if (data.description && data.description !== current.description) fields.add("description");
+  if (data.category !== current.category) fields.add("category");
+  if (data.explanation !== current.explanation) fields.add("explanation");
+  if (data.recurrenceType !== current.recurrenceType) fields.add("recurrenceType");
+  if (typeof data.isInternalTransfer === "boolean" && data.isInternalTransfer !== current.isInternalTransfer) {
+    fields.add("isInternalTransfer");
+  }
+  const updated = await prisma.transaction.updateMany({
+    where: { id: data.id, updatedAt: current.updatedAt },
     data: {
       ...(data.description ? { description: data.description } : {}),
       category: data.category,
       recurrenceType: data.recurrenceType,
       isRecurring: data.recurrenceType !== RecurrenceType.NONE,
       explanation: data.explanation,
+      manualFields: [...fields],
       ...(typeof data.isInternalTransfer === "boolean"
         ? { isInternalTransfer: data.isInternalTransfer }
         : {}),
     },
   });
+  if (!updated.count) throw new Error("O lançamento mudou. Atualize o extrato e tente novamente.");
 
   revalidateFinanceRoutes();
   return { ok: true };
@@ -176,8 +192,18 @@ export async function deleteTransactionAction(input: unknown) {
   await requireAuthorizedUser();
   const { id } = deleteIdSchema.parse(input);
 
-  await prisma.transaction.delete({
-    where: { id },
+  await prisma.$transaction(async (db) => {
+    const current = await db.transaction.findUniqueOrThrow({ where: { id } });
+    if (current.matchedAt) throw new Error("Esta movimentação tem um vínculo ativo na conciliação.");
+    const where = { id, updatedAt: current.updatedAt, matchedAt: null };
+    // Only records explicitly created as manual can be destroyed. A legacy origin can be ambiguous.
+    const result = current.source === "MANUAL"
+      ? await db.transaction.deleteMany({ where })
+      : await db.transaction.updateMany({
+          where,
+          data: { reconciliation: "HIDDEN", reviewDismissedAt: new Date() },
+        });
+    if (!result.count) throw new Error("O lançamento mudou. Atualize o extrato e tente novamente.");
   });
 
   revalidateFinanceRoutes();
@@ -209,14 +235,8 @@ export async function createRuleFromTransactionAction(input: unknown) {
     },
   });
 
-  let updatedCount = 0;
-  if (data.applyRetroactively) {
-    const summary = await reprocessTransactionsWithRules({ ruleId: rule.id });
-    updatedCount = summary.updated;
-  }
-
   revalidateFinanceRoutes();
-  return { ok: true, ruleId: rule.id, updatedCount };
+  return { ok: true, ruleId: rule.id, updatedCount: 0, preview: data.applyRetroactively };
 }
 
 /**
@@ -227,17 +247,44 @@ export async function reconcileInvoicePaymentAction(input: unknown) {
   await requireAuthorizedUser();
   const data = reconcileInvoiceSchema.parse(input);
 
-  const result = await prisma.transaction.updateMany({
-    where: {
-      id: { in: data.transactionIds },
-    },
-    data: {
-      isInternalTransfer: true,
-      category: "Pagamento de Fatura",
-      explanation: "Pagamento de fatura conciliado entre conta e cartão",
-    },
+  const updatedCount = await prisma.$transaction(async (db) => {
+    const entries = await db.transaction.findMany({
+      where: { id: { in: data.transactionIds }, reconciliation: "CONFIRMED", matchedAt: null },
+      include: { account: { select: { type: true, ownership: true, currency: true } } },
+      orderBy: { id: "asc" },
+    });
+    if (entries.length !== data.transactionIds.length || entries.some((entry) => entry.account.ownership !== AccountOwnership.PERSONAL)) {
+      throw new Error("Selecione lançamentos de contas próprias que ainda estejam disponíveis para conciliação.");
+    }
+    const [first, second] = entries;
+    if (second && (
+      first.accountId === second.accountId ||
+      first.type === second.type ||
+      ![first, second].some((entry) => entry.account.type === AccountType.CREDIT_CARD && entry.type === TransactionType.INCOME) ||
+      ![first, second].some((entry) => entry.account.type === AccountType.CHECKING && entry.type === TransactionType.EXPENSE) ||
+      (first.accountCurrency ?? first.account.currency) !== (second.accountCurrency ?? second.account.currency) ||
+      !(first.settledAmount ?? first.amount).abs().eq((second.settledAmount ?? second.amount).abs()) ||
+      Math.abs(first.date.getTime() - second.date.getTime()) > 7 * 24 * 60 * 60 * 1000
+    )) {
+      throw new Error("As duas pontas devem ter o mesmo valor e moeda, em saídas de conta e entradas no cartão.");
+    }
+
+    for (const [index, entry] of entries.entries()) {
+      const update = await db.transaction.updateMany({
+        where: { id: entry.id, updatedAt: entry.updatedAt, matchedAt: null },
+        data: {
+          isInternalTransfer: true,
+          category: "Pagamento de Fatura",
+          explanation: "Pagamento de fatura confirmado pelo titular",
+          manualFields: [...new Set([...entry.manualFields, "category", "isInternalTransfer", "explanation"])],
+          ...(second ? { matchedAt: new Date(), ...(index === 0 ? { matchedId: second.id } : {}) } : {}),
+        },
+      });
+      if (!update.count) throw new Error("A conciliação mudou. Atualize o extrato e tente novamente.");
+    }
+    return entries.length;
   });
 
   revalidateFinanceRoutes();
-  return { ok: true, updatedCount: result.count };
+  return { ok: true, updatedCount };
 }

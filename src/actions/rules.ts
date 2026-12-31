@@ -4,7 +4,6 @@ import { RecurrenceType, TransactionType } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { requireAuthorizedUser } from "@/lib/auth-guard";
-import { reprocessTransactionsWithRules } from "@/lib/engines/classifier";
 import { prisma } from "@/lib/prisma";
 
 const classificationRuleSchema = z.object({
@@ -78,14 +77,8 @@ export async function upsertClassificationRuleAction(input: unknown) {
         data: payload,
       });
 
-  let updatedCount = 0;
-  if (data.applyRetroactively && rule.isActive) {
-    const summary = await reprocessTransactionsWithRules({ ruleId: rule.id });
-    updatedCount = summary.updated;
-  }
-
   revalidateRuleRoutes();
-  return { ok: true, ruleId: rule.id, updatedCount };
+  return { ok: true, ruleId: rule.id, updatedCount: 0, preview: data.applyRetroactively && rule.isActive };
 }
 
 export async function toggleClassificationRuleAction(input: unknown) {
@@ -111,13 +104,6 @@ export async function deleteClassificationRuleAction(input: unknown) {
 
   revalidateRuleRoutes();
   return { ok: true };
-}
-
-export async function reprocessAllRulesAction() {
-  await requireAuthorizedUser();
-  const summary = await reprocessTransactionsWithRules();
-  revalidateRuleRoutes();
-  return { ok: true, ...summary };
 }
 
 export async function upsertBudgetLimitAction(input: unknown) {
